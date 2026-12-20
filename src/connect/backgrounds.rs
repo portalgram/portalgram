@@ -180,6 +180,31 @@ impl<S: JsonSender> ConnectDriver<S> {
         Ok(extra)
     }
 
+    /// PortalGram: Telegram's default pattern wallpaper (the one Web K shows
+    /// when an account has none), fetched once by its slug for the light
+    /// theme. Local only: nothing is set on the account.
+    pub fn request_fallback_background(&mut self) {
+        const DEFAULT_PATTERN_SLUG: &str =
+            "fqv01SQemVIBAAAApND8LDRUhRU?bg_color=dbddbb~6ba587~d5d88d~88b884&intensity=50";
+        if !self.chats_path_active() || self.session.chats_state.fallback_background_sent {
+            return;
+        }
+        self.session.chats_state.fallback_background_sent = true;
+        let extra = self.session.request(
+            RequestPurpose::Chats(ChatsPurpose::FallbackDefaultBackground {
+                for_dark_theme: false,
+            }),
+            None,
+        );
+        if self
+            .sender
+            .send_json(&search_background(extra, DEFAULT_PATTERN_SLUG))
+            .is_err()
+        {
+            self.session.requests.take(extra);
+        }
+    }
+
     /// `searchBackground` for a `bg/` link; the answer lands in
     /// `chats_state.background_search`.
     pub fn search_background(&mut self, name: &str) -> Result<RequestId, ConnectSendError> {

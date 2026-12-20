@@ -12,6 +12,7 @@ impl ChatsPurpose {
             | Self::DeepLinkCheckInvite
             | Self::GetInstalledBackgrounds { .. }
             | Self::SearchBackground
+            | Self::FallbackDefaultBackground { .. }
             | Self::GetBackgroundUrl => RequestKind::Lookup,
             Self::DeepLinkJoin
             | Self::ReportChat

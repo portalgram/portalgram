@@ -146,6 +146,7 @@ impl<S: JsonSender> ConnectDriver<S> {
         if self.session.chat_list.main_paging.is_loading() {
             return Ok(None);
         }
+        self.request_fallback_background();
         let extra = self.session.request(RequestPurpose::LoadChats, None);
         if let Err(err) = self
             .sender

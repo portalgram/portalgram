@@ -103,6 +103,8 @@ pub struct ChatsState {
     /// The account's default wallpaper per theme (`false` light, `true`
     /// dark), from `updateDefaultBackground` and `setDefaultBackground`.
     pub default_backgrounds: HashMap<bool, Background>,
+    /// PortalGram: the fallback default wallpaper was asked for.
+    pub fallback_background_sent: bool,
     /// `chat.background` / `updateChatBackground`, by chat id.
     pub chat_backgrounds: HashMap<i64, ChatBackground>,
     /// `chat.theme` (emoji theme name) / `updateChatTheme`, by chat id.
@@ -194,6 +196,7 @@ impl ChatsState {
         Self {
             installed_backgrounds: InstalledBackgrounds::default(),
             default_backgrounds: HashMap::new(),
+            fallback_background_sent: false,
             chat_backgrounds: HashMap::new(),
             chat_theme_names: HashMap::new(),
             chat_gift_themes: HashMap::new(),

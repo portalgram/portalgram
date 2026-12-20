@@ -62,6 +62,11 @@ pub enum ChatsPurpose {
     /// `removeInstalledBackground`. Response is `ok`; the entry leaves the
     /// list when it arrives.
     RemoveInstalledBackground { background_id: i64 },
+    /// PortalGram: `searchBackground` for Telegram's default pattern
+    /// wallpaper, shown when the account has no wallpaper of its own (as Web
+    /// K does). Filed under `default_backgrounds` only if that slot is
+    /// still empty; the account's settings are never changed.
+    FallbackDefaultBackground { for_dark_theme: bool },
     /// `setDefaultBackground` with a local image (`inputBackgroundLocal`).
     /// Response is `background`, stored like `SetDefaultBackground`.
     SetDefaultBackgroundLocal { for_dark_theme: bool },

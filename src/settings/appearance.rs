@@ -72,7 +72,8 @@ pub enum AutoNight {
 /// previous hardcoded `text_sm()` at the 16px rem base.
 pub const FONT_SIZE_MIN: u8 = 12;
 pub const FONT_SIZE_MAX: u8 = 20;
-pub const FONT_SIZE_DEFAULT: u8 = 14;
+/// Web K's message text size.
+pub const FONT_SIZE_DEFAULT: u8 = 16;
 
 /// Clamp a font size into the supported range (the stepper can't
 /// produce out-of-range values, but prefs files are user-editable).
@@ -102,12 +103,12 @@ pub fn clamp_interface_scale(pct: u16) -> u16 {
 #[serde(from = "WallpaperFile", into = "WallpaperFile")]
 pub enum WallpaperSource {
     /// The app theme's own background.
-    #[default]
     Theme,
     /// A preset colour, 0xRRGGBB.
     Color(u32),
     /// The account's Telegram wallpaper (`updateDefaultBackground`) behind
-    /// the messages.
+    /// the messages. PortalGram's default, as in Web K (pattern included).
+    #[default]
     Telegram,
 }
 
@@ -338,8 +339,8 @@ pub struct AppearancePrefs {
     #[serde(default)]
     pub native_window_frame: bool,
     /// Show the in-window menu bar (File, Edit, View, Window, Help) on Linux
-    /// and Windows. On by default.
-    #[serde(default = "default_true")]
+    /// and Windows. Off by default in PortalGram (Web K has none).
+    #[serde(default)]
     pub show_menu_bar: bool,
 }
 
@@ -379,7 +380,7 @@ impl Default for AppearancePrefs {
             font_family: String::new(),
             power_saving: 0,
             battery_saver: BatterySaver::Follow,
-            wallpaper: WallpaperSource::Theme,
+            wallpaper: WallpaperSource::Telegram,
             disable_chat_wallpaper: false,
             wallpaper_tile_day: false,
             wallpaper_tile_night: false,
@@ -409,7 +410,7 @@ impl Default for AppearancePrefs {
             work_mode: crate::tray::work_mode::WorkMode::WindowAndTray,
             tray_icon_monochrome: true,
             native_window_frame: false,
-            show_menu_bar: true,
+            show_menu_bar: false,
         }
     }
 }

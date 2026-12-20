@@ -255,7 +255,8 @@ fn default_sidebar_width() -> f32 {
 }
 
 /// Chat list column width when nothing is stored.
-pub const DEFAULT_SIDEBAR_WIDTH: f32 = 300.;
+/// Web K's left column (docs/webk-tokens.md).
+pub const DEFAULT_SIDEBAR_WIDTH: f32 = 360.;
 /// Resizable chat list column bounds.
 pub const MIN_SIDEBAR_WIDTH: f32 = 240.;
 pub const MAX_SIDEBAR_WIDTH: f32 = 560.;

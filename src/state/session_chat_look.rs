@@ -134,6 +134,9 @@ impl Session {
                     .flat_map(|t| [&t.light, &t.dark])
                     .filter_map(|settings| settings.background.as_ref()),
             )
+            // PortalGram: the account wallpaper (or the Web K default
+            // pattern) is drawn behind every chat, so its file loads too.
+            .chain(chats.default_backgrounds.values())
             .filter_map(|background| background.file.as_ref())
             .map(|file| file.id)
             .collect();

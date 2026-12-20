@@ -486,6 +486,14 @@ impl Session {
                                 .push(id, Ok(BackgroundOutcome::Applied));
                         }
                     }
+                    Some(RequestPurpose::Chats(ChatsPurpose::FallbackDefaultBackground {
+                        for_dark_theme,
+                    })) => {
+                        self.chats_state
+                            .default_backgrounds
+                            .entry(for_dark_theme)
+                            .or_insert(background);
+                    }
                     Some(RequestPurpose::SearchBackground) => {
                         if let Some(id) = pending.map(|p| p.id)
                             && self.chats_state.background_search.waits_for(Some(id))
