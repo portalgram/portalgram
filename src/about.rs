@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 /// third-party apps to tell users in the in-app intro that the app uses the
 /// Telegram API.
 pub const INTRO_NOTICE: &str =
-    "Quill is an unofficial app that uses the Telegram API. It is not affiliated with Telegram.";
+    "PortalGram is an unofficial app that uses the Telegram API. It is not affiliated with Telegram.";
 
 /// The short disclaimer shown in Settings next to the version.
-pub const DISCLAIMER: &str = "Quill is an independent, unofficial Telegram client. It is not \
+pub const DISCLAIMER: &str = "PortalGram is an independent, unofficial Telegram client. It is not \
 affiliated with, endorsed by, or sponsored by Telegram. \"Telegram\" is a trademark of its \
 owner and is used here only to describe compatibility. Quill is early, experimental \
 software provided under the MIT License, without warranty of any kind. Keep an official \

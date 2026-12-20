@@ -260,7 +260,7 @@ fn ui_main(args: &[String]) {
     application.run(move |cx| {
         quill::startup_trace::mark("app_run");
         ui::early_connect::open_if_ready();
-        cx.set_app_identity(quill::desktop_app_id::get(), "Quill");
+        cx.set_app_identity(quill::desktop_app_id::get(), quill::brand::APP_NAME);
         #[cfg(windows)]
         quill::notify::register_toast_icon("org.shinycake.quill");
         // The kit mirrors itself on a Hebrew or Arabic system; Quill, like
@@ -328,7 +328,7 @@ fn main_window_options(cx: &mut gpui_kit::App, start_in_tray: bool) -> gpui_kit:
         app_id: Some(quill::desktop_app_id::get().into()),
         show: !start_in_tray,
         focus: !start_in_tray,
-        ..ui::window_frame::window_options("Quill")
+        ..ui::window_frame::window_options(quill::brand::APP_NAME)
     }
 }
 
@@ -700,7 +700,7 @@ fn run_screenshot_demo(demo: (ui::ScreenshotDemo, std::path::PathBuf)) {
     quill_application(ui::interface_zoom::demo_interface_scale().unwrap_or(100))
         .with_assets(QuillAssets)
         .run(move |cx| {
-            cx.set_app_identity(quill::desktop_app_id::get(), "Quill");
+            cx.set_app_identity(quill::desktop_app_id::get(), quill::brand::APP_NAME);
             #[cfg(windows)]
             quill::notify::register_toast_icon("org.shinycake.quill");
             // One left-to-right layout whatever the system language, as above.
