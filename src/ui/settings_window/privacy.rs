@@ -4,7 +4,7 @@
 #![deny(clippy::indexing_slicing)]
 
 use super::QuillApp;
-use super::rows::{group, link_row};
+use super::rows::{group, link_row, switch_row};
 use crate::ui::navigation::NavigationAction as Nav;
 use crate::ui::privacy::{PrivacyEditorTarget, new_chat_privacy_value, privacy_key_value};
 use gpui_kit::component::button::*;
@@ -116,6 +116,7 @@ impl QuillApp {
             .w_full()
             .children(login_email_required)
             .children(password_check)
+            .child(group(Some("Ghost mode"), [self.ghost_mode_row(cx)]))
             .child(group(Some(tr(keys::Q_SETTINGS_PRIVACY_SECURITY)), security))
             .child(group(Some(tr(keys::Q_PREFS_WHO_CAN_SEE)), seen))
             .child(group(Some(tr(keys::Q_PREFS_WHO_CAN_CONTACT_ME)), contact))
@@ -129,6 +130,22 @@ impl QuillApp {
                 self.message_widgets_section(cx),
                 self.privacy_payments_section(cx),
             ]))
+    }
+
+    /// PortalGram ghost mode (src/ext/ghost.rs): no read receipts, typing,
+    /// online status or story views. Off by default.
+    fn ghost_mode_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        switch_row(
+            "privacy-ghost-mode",
+            "Ghost mode",
+            Some("Don't send read receipts, typing, online status or story views"),
+            quill::ext::settings::ghost_mode(),
+            cx.listener(|_, &on: &bool, _, cx| {
+                quill::ext::settings::set_ghost_mode(on);
+                cx.notify();
+            }),
+            cx,
+        )
     }
 
     /// One rule: its name and who it allows now; opens the rule's editor.

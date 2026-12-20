@@ -246,7 +246,9 @@ impl TdJson {
     }
 
     pub fn send(&self, client_id: i32, request: &str) -> Result<(), TdJsonError> {
-        let c = CString::new(request).map_err(|_| TdJsonError::InvalidRequest)?;
+        // PortalGram: the one gateway every request passes (src/ext).
+        let request = crate::ext::intercept_request(request);
+        let c = CString::new(request.as_ref()).map_err(|_| TdJsonError::InvalidRequest)?;
         // SAFETY: `c` is a NUL-terminated string alive for the call; `td_send`
         // copies it before returning and is thread-safe.
         unsafe { (self.send)(client_id, c.as_ptr()) };
@@ -273,6 +275,7 @@ impl TdJson {
         let copied = unsafe { CStr::from_ptr(ptr) }
             .to_string_lossy()
             .into_owned();
+        crate::ext::observe_update(&copied);
         Some(copied)
     }
 

@@ -3,6 +3,7 @@
 
 pub mod about;
 pub mod brand;
+pub mod ext;
 pub mod account_data;
 pub mod add_special;
 pub mod admin_extras;
