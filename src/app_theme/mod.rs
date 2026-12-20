@@ -37,14 +37,14 @@ pub enum ThemeId {
 }
 
 impl ThemeId {
-    /// The day default: Quill Light (what Quill always showed).
+    /// The day default: Web K Light.
     pub fn default_day() -> Self {
-        ThemeId::Builtin(BuiltinTheme::QuillLight)
+        ThemeId::Builtin(BuiltinTheme::WebKLight)
     }
 
-    /// The night default: Quill Dark.
+    /// The night default: Web K Dark.
     pub fn default_night() -> Self {
-        ThemeId::Builtin(BuiltinTheme::QuillDark)
+        ThemeId::Builtin(BuiltinTheme::WebKDark)
     }
 
     pub fn builtin(&self) -> Option<BuiltinTheme> {

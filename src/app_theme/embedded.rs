@@ -21,6 +21,10 @@ use crate::theme_colorize::Colorizer;
 /// `night` and "Night" is `night-green`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BuiltinTheme {
+    /// PortalGram's defaults: Telegram Web K's light and dark colours
+    /// (docs/webk-tokens.md).
+    WebKLight,
+    WebKDark,
     QuillLight,
     QuillDark,
     Classic,
@@ -31,7 +35,9 @@ pub enum BuiltinTheme {
 
 impl BuiltinTheme {
     /// Quill's two first, then tdesktop's settings order.
-    pub const ALL: [BuiltinTheme; 6] = [
+    pub const ALL: [BuiltinTheme; 8] = [
+        BuiltinTheme::WebKLight,
+        BuiltinTheme::WebKDark,
         BuiltinTheme::QuillLight,
         BuiltinTheme::QuillDark,
         BuiltinTheme::Classic,
@@ -42,6 +48,8 @@ impl BuiltinTheme {
 
     pub fn name(self) -> &'static str {
         match self {
+            BuiltinTheme::WebKLight => "Web K Light",
+            BuiltinTheme::WebKDark => "Web K Dark",
             BuiltinTheme::QuillLight => tr(keys::Q_MISC_THEME_QUILL_LIGHT),
             BuiltinTheme::QuillDark => tr(keys::Q_MISC_THEME_QUILL_DARK),
             BuiltinTheme::Classic => tr(keys::Q_MISC_THEME_CLASSIC),
@@ -54,6 +62,8 @@ impl BuiltinTheme {
     /// The id stored in the appearance prefs.
     pub fn id(self) -> &'static str {
         match self {
+            BuiltinTheme::WebKLight => "webk_light",
+            BuiltinTheme::WebKDark => "webk_dark",
             BuiltinTheme::QuillLight => "quill_light",
             BuiltinTheme::QuillDark => "quill_dark",
             BuiltinTheme::Classic => "classic",
@@ -70,7 +80,10 @@ impl BuiltinTheme {
     pub fn is_dark(self) -> bool {
         matches!(
             self,
-            BuiltinTheme::QuillDark | BuiltinTheme::Tinted | BuiltinTheme::Night
+            BuiltinTheme::WebKDark
+                | BuiltinTheme::QuillDark
+                | BuiltinTheme::Tinted
+                | BuiltinTheme::Night
         )
     }
 
@@ -82,6 +95,8 @@ impl BuiltinTheme {
     /// The colour the palette is drawn around (`EmbeddedScheme::accentColor`).
     pub fn accent(self) -> u32 {
         match self {
+            BuiltinTheme::WebKLight => 0x3390ec,
+            BuiltinTheme::WebKDark => 0x8774e1,
             BuiltinTheme::QuillLight => 0x0969da,
             BuiltinTheme::QuillDark => 0x1f6feb,
             BuiltinTheme::Classic | BuiltinTheme::Day => 0x40a7e3,
@@ -94,6 +109,9 @@ impl BuiltinTheme {
     /// Quill's own presets for its two themes).
     pub fn accent_choices(self) -> &'static [u32] {
         match self {
+            BuiltinTheme::WebKLight | BuiltinTheme::WebKDark => &[
+                0x3390ec, 0x8774e1, 0x4fae4e, 0xe17076, 0xfa9a3a, 0x50a7ea, 0xd669ed,
+            ],
             BuiltinTheme::QuillLight | BuiltinTheme::QuillDark => &[
                 0x2f81f7, 0x3fb950, 0x8957e5, 0xf778ba, 0xd29922, 0x39c5cf, 0xf85149,
             ],
@@ -113,6 +131,8 @@ impl BuiltinTheme {
     /// background, outgoing bubble, incoming bubble.
     pub fn preview(self) -> [u32; 3] {
         match self {
+            BuiltinTheme::WebKLight => [0x88b884, 0xe3fee0, 0xffffff],
+            BuiltinTheme::WebKDark => [0x0f0f0f, 0x8774e1, 0x212121],
             BuiltinTheme::QuillLight => [0xf6f8fa, 0x0969da, 0xeaeef2],
             BuiltinTheme::QuillDark => [0x0d1117, 0x1f6feb, 0x2d333b],
             BuiltinTheme::Classic => [0x9bd494, 0xeaffdc, 0xffffff],
@@ -129,8 +149,11 @@ impl BuiltinTheme {
     pub fn background(self) -> Option<ThemeBackground> {
         Some(match self {
             BuiltinTheme::QuillLight | BuiltinTheme::QuillDark => return None,
-            BuiltinTheme::Classic => {
+            BuiltinTheme::Classic | BuiltinTheme::WebKLight => {
                 ThemeBackground::Gradient(vec![0xdbddbb, 0x6ba587, 0xd5d88d, 0x88b884])
+            }
+            BuiltinTheme::WebKDark => {
+                ThemeBackground::Gradient(vec![0x16121f, 0x0b0b0f, 0x1b1526, 0x0e0c14])
             }
             BuiltinTheme::Day => ThemeBackground::Solid(0x74b4e0),
             BuiltinTheme::Tinted => ThemeBackground::Solid(0x0e1621),
@@ -141,6 +164,8 @@ impl BuiltinTheme {
     /// The theme's own palette, before any accent.
     pub fn palette(self) -> Palette {
         let colors = match self {
+            BuiltinTheme::WebKLight => WEBK_LIGHT,
+            BuiltinTheme::WebKDark => WEBK_DARK,
             BuiltinTheme::QuillLight => QUILL_LIGHT,
             BuiltinTheme::QuillDark => QUILL_DARK,
             BuiltinTheme::Classic => CLASSIC,
@@ -188,6 +213,21 @@ const QUILL_DARK: [u32; PaletteKey::COUNT] = [
     0x58a6ffff, 0x1f6febff, 0x388bfdff, 0xffffffff, 0xf85149ff, 0xff7b72ff, 0x161b22ff, 0x30363dff,
     0x30363dff, 0x9a9a9aff, 0x161b22ff, 0x444c56ff, 0xffffff53, 0x161b22ff, 0x161b22ff, 0x6e7681ff,
     0x2d333bff, 0x1f6febff, 0xffffffff,
+];
+
+// Web K, measured (docs/webk-tokens.md).
+const WEBK_LIGHT: [u32; PaletteKey::COUNT] = [
+    0xffffffff, 0x000000ff, 0x000000ff, 0x707579ff, 0xf4f4f5ff, 0xe8e8eaff, 0x3390ecff, 0xffffffff,
+    0x3390ecff, 0x3390ecff, 0x2f86ddff, 0xffffffff, 0xe53935ff, 0xe53935ff, 0xffffffff, 0xdadce0ff,
+    0xdadce0ff, 0x9e9e9eff, 0xf1f3f5ff, 0xc4c9ccff, 0x00000053, 0xffffffff, 0xffffffff, 0xc4c9ccff,
+    0xffffffff, 0xe3fee0ff, 0x4fae4eff,
+];
+
+const WEBK_DARK: [u32; PaletteKey::COUNT] = [
+    0x212121ff, 0xffffffff, 0xffffffff, 0xaaaaaaff, 0x2c2c2cff, 0x3a3a3aff, 0x8774e1ff, 0xffffffff,
+    0x8774e1ff, 0x8774e1ff, 0x7b68d6ff, 0xffffffff, 0xff595aff, 0xff595aff, 0x212121ff, 0x0f0f0fff,
+    0x2f2f2fff, 0x707579ff, 0x181818ff, 0x707579ff, 0xffffff53, 0x212121ff, 0x212121ff, 0x5a5a5aff,
+    0x212121ff, 0x8774e1ff, 0xffffffff,
 ];
 
 // Generated from tdesktop's palettes.

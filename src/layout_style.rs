@@ -12,13 +12,13 @@
 
 use serde::{Deserialize, Serialize};
 
-/// What the person picked. Classic is the default, so a settings file
-/// written before the choice existed loads as Classic.
+/// What the person picked. PortalGram defaults to Floating (Web K's
+/// look); a stored Classic choice is kept.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LayoutStyle {
-    #[default]
     Classic,
+    #[default]
     Floating,
 }
 
