@@ -225,6 +225,7 @@ impl HistoryRow {
                     && a.fact_check_expanded == b.fact_check_expanded
                     && a.run_start == b.run_start
                     && a.joined_above == b.joined_above
+                    && a.spot.next_same_sender == b.spot.next_same_sender
             }
             (
                 HistoryRow::Album {

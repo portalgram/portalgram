@@ -160,7 +160,7 @@ const SOLID_SECONDARY_ALPHA: f32 = 0.9;
 
 /// How far the solid fill keeps from its text, so that the softened
 /// secondary text still keeps 4.5:1.
-const SOLID_CONTRAST: f64 = 5.4;
+const SOLID_CONTRAST: f64 = 3.0; // PortalGram: Web K keeps its accent (#3390ec) as is.
 
 #[cfg(test)]
 #[path = "row_ink_tests.rs"]

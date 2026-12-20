@@ -49,6 +49,7 @@ pub struct Bubble {
     variant: BubbleVariant,
     content: BubbleContent,
     reactions: Option<BubbleReactions>,
+    decoration: Option<AnyElement>,
 }
 
 impl Bubble {
@@ -60,7 +61,15 @@ impl Bubble {
             variant: BubbleVariant::Filled,
             content: BubbleContent::new(),
             reactions: None,
+            decoration: None,
         }
+    }
+
+    /// Attach an unclipped decoration (e.g. a tail) positioned by the caller
+    /// relative to the bubble's outer box.
+    pub fn decoration(mut self, decoration: impl IntoElement) -> Self {
+        self.decoration = Some(decoration.into_any_element());
+        self
     }
 
     /// Set the bubble alignment.
@@ -144,6 +153,7 @@ impl RenderOnce for Bubble {
             })
             .refine_style(&self.style)
             .child(content)
+            .when_some(self.decoration, |this, decoration| this.child(decoration))
             .when_some(self.reactions, |this, reactions| this.child(reactions))
     }
 }

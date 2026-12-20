@@ -450,10 +450,12 @@ pub(in crate::ui) fn pill_label(label: &str, cx: &App) -> Stateful<Div> {
         .px_3()
         .py_0p5()
         .rounded_full()
-        .bg(super::chat_palette::service_bg(cx.theme().secondary))
+        // PortalGram: Web K's date pill, the wallpaper darkened under
+        // white text (docs/webk-tokens.md).
+        .bg(gpui_kit::hsla(0., 0., 0., 0.2))
         .text_xs()
-        .font_medium()
-        .text_color(cx.theme().secondary_foreground)
+        .font_semibold()
+        .text_color(gpui_kit::white())
         .role(Role::Heading)
         .aria_label(SharedString::from(label.to_string()))
         .child(label.to_string())

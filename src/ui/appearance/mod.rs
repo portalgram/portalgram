@@ -389,6 +389,7 @@ impl QuillApp {
                 cx.theme().foreground
             },
             joined_above: false,
+            tail: false,
             out_fill: self
                 .chat_look(self.open_chat_id().map(|c| c.0), cx)
                 .outgoing,

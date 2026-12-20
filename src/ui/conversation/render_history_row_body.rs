@@ -244,6 +244,7 @@ impl QuillApp {
                     // grouping from the neighbouring rows.
                     BubbleLook {
                         joined_above: inputs.joined_above,
+                        tail: !inputs.spot.next_same_sender,
                         ..look
                     },
                     corner,

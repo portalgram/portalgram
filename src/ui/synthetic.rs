@@ -167,6 +167,9 @@ pub(crate) struct BubbleLook {
     /// (Telegram Desktop's grouping): its top corner on the avatar side is
     /// small.
     pub joined_above: bool,
+    /// Last bubble of a sender's run: draws the Web K style tail at the
+    /// bottom corner on the sender's side.
+    pub tail: bool,
     /// The chat's emoji theme: fill of outgoing bubbles.
     pub out_fill: Option<super::bubble_theme::OutgoingFill>,
     /// "Adaptive layout for wide screens" is in effect (`chat_wide`):
@@ -204,11 +207,63 @@ impl BubbleLook {
             plain: false,
             text: Hsla::from(rgb(0xffffff)),
             joined_above: false,
+            tail: false,
             out_fill: None,
             wide: false,
             history: quill::bubble_layout::HistoryWidth::WIDE,
         }
     }
+}
+
+/// Width and height of the bubble tail (Web K draws an 11x20 curved
+/// spur whose base merges into the bubble's square bottom corner).
+const TAIL_W: f32 = 9.0;
+const TAIL_H: f32 = 17.0;
+
+/// The curved spur hanging off the bottom corner on the sender's side.
+fn bubble_tail(right: bool, fill: Hsla) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (x0, y0) = (bounds.origin.x, bounds.origin.y);
+            let at = |x: f32, y: f32| point(x0 + px(x), y0 + px(y));
+            // Local frame: the bubble edge is at x = TAIL_W (incoming) or
+            // x = 0 (outgoing); the tip sits at the opposite bottom corner.
+            let mut points = Vec::with_capacity(12);
+            let steps = 8;
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let reach = TAIL_W * t * t * t;
+                let x = if right { reach } else { TAIL_W - reach };
+                points.push(at(x, TAIL_H * t));
+            }
+            // Overlap the bubble by a pixel so no seam shows.
+            if right {
+                points.push(at(-1.0, TAIL_H));
+                points.push(at(-1.0, 0.0));
+            } else {
+                points.push(at(TAIL_W + 1.0, TAIL_H));
+                points.push(at(TAIL_W + 1.0, 0.0));
+            }
+            let mut path = PathBuilder::fill();
+            path.add_polygon(&points, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, fill);
+            }
+        },
+    )
+    .absolute()
+    .bottom_0()
+    .w(px(TAIL_W))
+    .h(px(TAIL_H))
+    .map(|this| {
+        if right {
+            this.right(px(-TAIL_W))
+        } else {
+            this.left(px(-TAIL_W))
+        }
+    })
+    .into_any_element()
 }
 
 /// Grouped corners: on the side facing the sender's avatar the bottom
@@ -223,14 +278,15 @@ fn bubble_corners(
         return content;
     }
     let small = px(JOINED_RADIUS);
+    let bottom = if look.tail { px(0.) } else { small };
     if right {
         content
             .when(look.joined_above, |this| this.rounded_tr(small))
-            .rounded_br(small)
+            .rounded_br(bottom)
     } else {
         content
             .when(look.joined_above, |this| this.rounded_tl(small))
-            .rounded_bl(small)
+            .rounded_bl(bottom)
     }
 }
 
@@ -493,6 +549,7 @@ fn message_bubble_with_quote(
     // `Ghost` variant (no surface, padding, or border).
     // A theme with several outgoing colors: the bubble shows its slice of
     // the gradient laid over the message area.
+    let gradient_free = !(row.outgoing && look.out_fill.is_some_and(|f| f.is_gradient()));
     let gradient = look
         .out_fill
         .filter(|_| row.outgoing && !look.plain && !bubbleless)
@@ -606,9 +663,19 @@ fn message_bubble_with_quote(
         .when_some(bottom_bar, |this, bar| {
             this.child(div().when(media_led, |bar| bar.px_2()).child(bar))
         });
+    let tail_fill = (look.tail && !look.plain && !bubbleless && gradient_free).then(|| {
+        if row.outgoing {
+            Hsla::from(look.outgoing_fill())
+        } else {
+            Hsla::from(bg_bubble_incoming())
+        }
+    });
     let mut bubble = component::bubble::Bubble::new()
         .alignment(alignment)
         .content(bubble_content);
+    if let Some(fill) = tail_fill {
+        bubble = bubble.decoration(bubble_tail(right, fill));
+    }
     // Hover-revealed actions anchored just outside the bubble's side edge
     // (right of incoming, left of outgoing), so they never cover its text
     // or time. The kit's reaction region is the bubble-anchored slot that
