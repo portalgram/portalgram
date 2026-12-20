@@ -387,7 +387,7 @@ impl Default for AppearancePrefs {
             follow_omarchy: true,
             interface_scale_pct: INTERFACE_SCALE_DEFAULT,
             density: crate::density::Density::Standard,
-            layout: crate::layout_style::LayoutStyle::Classic,
+            layout: crate::layout_style::LayoutStyle::Floating,
             app_icon: crate::app_icon::AppIcon::Classic,
             app_icon_custom: String::new(),
             tray_icon: crate::app_icon::AppIcon::Classic,

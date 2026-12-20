@@ -343,6 +343,14 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# PortalGram: optimized build for quick iteration (no LTO, incremental).
+# `cargo build --profile fastrel --features ui -j 6`
+[profile.fastrel]
+inherits = "release"
+lto = false
+codegen-units = 64
+incremental = true
+
 [profile.debugging]
 inherits = "dev"
 debug = true
