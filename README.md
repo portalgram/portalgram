@@ -9,6 +9,8 @@ light client that looks and behaves like Telegram Web K (rounded floating panels
 bubbles with tails, patterned wallpaper) and has room for client-side features such
 as a ghost mode.
 
+![PortalGram, light theme](docs/compare/after-portalgram.jpg)
+
 > PortalGram is an independent project. It isn't affiliated with or endorsed by
 > Telegram. Early, experimental software: keep an official Telegram app installed.
 
@@ -38,9 +40,15 @@ Tools with the C++ workload.
 3. Build and run:
 
    ```
-   cargo build --release --features ui
+   cargo build --release --features ui -j 6
    target\release\quill.exe
    ```
+
+   On machines with less than ~32 GB of RAM limit parallel jobs (`-j 6`): the UI
+   crate is large and parallel rustc processes can run out of commit memory.
+   For UI iteration use `--profile fastrel` (no LTO, incremental).
+   Run only one instance at a time: two instances on the same data folder can
+   lose the Telegram session.
 
 ## License
 
