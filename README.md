@@ -9,8 +9,6 @@ light client that looks and behaves like Telegram Web K (rounded floating panels
 bubbles with tails, patterned wallpaper) and has room for client-side features such
 as a ghost mode.
 
-![PortalGram, light theme](docs/compare/after-portalgram.jpg)
-
 > PortalGram is an independent project. It isn't affiliated with or endorsed by
 > Telegram. Early, experimental software: keep an official Telegram app installed.
 
