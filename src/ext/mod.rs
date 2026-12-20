@@ -19,10 +19,10 @@ use std::borrow::Cow;
 /// the same text, or a replacement that keeps the request's `@extra` so the
 /// caller still gets its answer.
 pub fn intercept_request(request: &str) -> Cow<'_, str> {
-    if settings::ghost_mode() {
-        if let Some(replaced) = ghost::rewrite(request) {
-            return Cow::Owned(replaced);
-        }
+    if settings::ghost_mode()
+        && let Some(replaced) = ghost::rewrite(request)
+    {
+        return Cow::Owned(replaced);
     }
     Cow::Borrowed(request)
 }
