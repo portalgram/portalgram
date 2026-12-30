@@ -1,0 +1,164 @@
+use super::metrics as st;
+use crate::Welcome;
+use gpui::{Context, Div, div, img, prelude::*, px, rgb};
+
+impl Welcome {
+    pub fn compose_width(&self, window: &gpui::Window) -> f32 {
+        (f32::from(window.viewport_size().width)
+            - self.content_left()
+            - 2. * st::SEND_RIGHT
+            - 3. * st::BUTTON_WIDTH)
+            .max(40.)
+    }
+
+    pub fn compose_layout(&self, window: &gpui::Window) -> super::text::Layout {
+        super::text::Layout::new(
+            &self.login.compose,
+            self.compose_width(window),
+            st::FONT_SIZE,
+            self.color(0xf5f5f8),
+            super::text::LINE_HEIGHT,
+            window,
+        )
+    }
+
+    pub fn compose_field_height(&self, window: &gpui::Window) -> f32 {
+        (self.compose_layout(window).height + 10.).clamp(st::FIELD_HEIGHT, st::FIELD_MAX_HEIGHT)
+    }
+
+    fn compose_button(
+        &self,
+        id: &'static str,
+        icon: super::icons::Icon,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let button = div()
+            .id(id)
+            .relative()
+            .cursor_pointer()
+            .w(px(st::BUTTON_WIDTH))
+            .h(px(st::BUTTON_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center();
+        self.ripple_icon(format!("composer:{id}"), button, (22., 23.), 40., cx)
+            .child(if id == "emoji" {
+                if let Some(native) = &self.login.emoji_icon {
+                    div().child(
+                        img(native.clone())
+                            .w(px(st::BUTTON_WIDTH))
+                            .h(px(st::BUTTON_HEIGHT)),
+                    )
+                } else {
+                    div().child(icon.render())
+                }
+            } else {
+                div().child(icon.render())
+            })
+    }
+
+    pub fn composer(&self, window: &mut gpui::Window, cx: &mut Context<Self>) -> Div {
+        let layout = self.compose_layout(window);
+        let field_height = self.compose_field_height(window);
+        let scroll = (layout.height + 10. - field_height).max(0.);
+        let caret_x = layout.last_x;
+        let caret_y = layout.last_y + 5. - scroll;
+        let focused = self.focus.is_focused(window)
+            && window.is_window_active()
+            && !self.login.search_focused;
+        div()
+            .h(px(field_height + 2. * st::SEND_PADDING))
+            .flex_shrink_0()
+            .relative()
+            .bg(rgb(self.color(0x17212c)))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(st::SEND_RIGHT))
+                    .top(px(field_height + 2. * st::SEND_PADDING - st::BUTTON_HEIGHT))
+                    .child(self.compose_button("attach", self.icons.attach.clone(), cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(st::SEND_RIGHT + st::BUTTON_WIDTH))
+                    .right(px(st::SEND_RIGHT + 2. * st::BUTTON_WIDTH))
+                    .top(px(st::SEND_PADDING))
+                    .h(px(field_height))
+                    .id("compose-field")
+                    .relative()
+                    .overflow_hidden()
+                    .cursor(gpui::CursorStyle::IBeam)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.login.search_focused = false;
+                        window.focus(&view.focus, cx);
+                        view.caret_since = std::time::Instant::now();
+                        view.caret_lit = true;
+                        cx.notify();
+                    }))
+                    .when(
+                        focused && self.caret_lit && !self.waiting_field_text(),
+                        |field| {
+                            field.child(
+                                div()
+                                    .absolute()
+                                    .left(px(caret_x))
+                                    .top(px(caret_y))
+                                    .w(px(1.))
+                                    .h(px(18.))
+                                    .bg(rgb(self.color(0xf5f5f5))),
+                            )
+                        },
+                    )
+                    .child(div().absolute().left_0().top(px(5. - scroll)).child(
+                        if self.login.compose.is_empty() {
+                            super::text::Layout::new(
+                                if self.waiting_field_text() {
+                                    ""
+                                } else {
+                                    "Write a message..."
+                                },
+                                self.compose_width(window),
+                                st::FONT_SIZE,
+                                self.color(0x6d7884),
+                                super::text::LINE_HEIGHT,
+                                window,
+                            )
+                            .render(super::text::LINE_HEIGHT)
+                        } else {
+                            layout.render(super::text::LINE_HEIGHT)
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(st::SEND_RIGHT + st::BUTTON_WIDTH))
+                    .top(px(field_height + 2. * st::SEND_PADDING - st::BUTTON_HEIGHT))
+                    .child(self.compose_button("emoji", self.icons.emoji.clone(), cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(st::SEND_RIGHT))
+                    .top(px(field_height + 2. * st::SEND_PADDING - st::BUTTON_HEIGHT))
+                    .child(
+                        self.compose_button(
+                            "send",
+                            if self.login.compose.is_empty() {
+                                self.icons.record.clone()
+                            } else {
+                                self.icons.send.clone()
+                            },
+                            cx,
+                        )
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.submit_message(window, cx);
+                            cx.notify();
+                        })),
+                    ),
+            )
+    }
+}
