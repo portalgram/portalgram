@@ -67,7 +67,7 @@ impl Welcome {
         let focused = self.focus.is_focused(window)
             && window.is_window_active()
             && !self.login.search_focused;
-        div()
+        let field = div()
             .h(px(field_height + 2. * st::SEND_PADDING))
             .flex_shrink_0()
             .relative()
@@ -159,6 +159,67 @@ impl Welcome {
                             cx.notify();
                         })),
                     ),
-            )
+            );
+        let mut root = div().flex().flex_col().flex_shrink_0();
+        if let Some(reply) = &self.login.reply {
+            root = root.child(
+                div()
+                    .h(px(crate::ui::metrics::REPLY_HEADER_HEIGHT))
+                    .relative()
+                    .bg(rgb(self.color(0x17212c)))
+                    .child(
+                        self.icons.kit["compose_reply"]
+                            .render()
+                            .absolute()
+                            .left(px(7.))
+                            .top(px(7.)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(crate::ui::metrics::REPLY_HEADER_SKIP))
+                            .right(px(60.))
+                            .top(px(6.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(self.color(0x6ab3f3)))
+                                    .line_height(px(crate::ui::text::LINE_HEIGHT))
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(reply.sender.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(rgb(self.color(0xf5f5f5)))
+                                    .line_height(px(crate::ui::text::LINE_HEIGHT))
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(reply.text.replace(['\r', '\n'], " ")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("cancel-reply")
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .size(px(crate::ui::metrics::REPLY_HEADER_HEIGHT))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(self.icons.kit["reply_cancel"].render())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.login.reply = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        root.child(field)
     }
 }

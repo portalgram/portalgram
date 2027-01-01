@@ -3,8 +3,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 #[derive(Clone)]
 pub struct Icon {
-    raster: super::raster::Raster,
-    masks: [&'static [u8]; 3],
+    raster: super::raster::Monochrome,
     original: u32,
     current: u32,
     width: f32,
@@ -17,10 +16,9 @@ impl Icon {
         let rgba = buffer.get_pixel(0, 0).0;
         let color = u32::from_be_bytes([0, rgba[0], rgba[1], rgba[2]]);
         Self {
-            masks: bytes,
             original: color,
             current: color,
-            raster: super::raster::Raster::decode(bytes[2]).unwrap(),
+            raster: super::raster::Monochrome::decode(bytes[2]),
             width: u32::from_be_bytes(bytes[0][16..20].try_into().unwrap()) as f32,
             height: u32::from_be_bytes(bytes[0][20..24].try_into().unwrap()) as f32,
             density: Cell::new(1.),
@@ -35,22 +33,21 @@ impl Icon {
             return;
         }
         self.current = color;
-        let mut pixels = image::load_from_memory(self.masks[2]).unwrap().into_rgba8();
-        for pixel in pixels.pixels_mut() {
-            pixel[0] = (color >> 16) as u8;
-            pixel[1] = (color >> 8) as u8;
-            pixel[2] = color as u8;
-        }
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        pixels
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .unwrap();
-        self.raster = super::raster::Raster::decode(bytes.get_ref()).unwrap();
     }
 
     pub fn render(&self) -> Img {
         self.raster
-            .render(self.width, self.height, self.density.get())
+            .render(self.width, self.height, self.density.get(), self.current)
+    }
+    pub(crate) fn render_tinted(&self, color: u32) -> Img {
+        self.raster
+            .render(self.width, self.height, self.density.get(), color)
+    }
+    pub(crate) fn dimensions(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+    pub(crate) fn set_density(&self, scale: f32) {
+        self.density.set(scale);
     }
 }
 pub struct Icons {
@@ -92,10 +89,73 @@ impl Icons {
                 ])
             };
         }
-        Self {
+        let mut result = Self {
             folder_icons: include!(concat!(env!("OUT_DIR"), "/filter_icons.rs")),
             kit: [
+                ("file_download", mask!("history_file_download")),
+                ("file_cancel", mask!("history_file_cancel")),
+                ("file_document", mask!("history_file_document")),
+                ("file_image", mask!("history_file_image")),
+                ("viewer_download", mask!("viewer_download")),
+                ("viewer_share", mask!("viewer_share")),
+                ("viewer_rotate", mask!("viewer_rotate")),
+                ("viewer_next", mask!("viewer_next")),
+                ("viewer_previous", mask!("viewer_previous")),
+                ("viewer_close", mask!("viewer_close")),
+                ("viewer_more", mask!("viewer_more")),
+                ("viewer_play", mask!("viewer_play")),
+                ("viewer_pause", mask!("viewer_pause")),
+                ("viewer_volume_off", mask!("viewer_volume_off")),
+                ("viewer_volume_on", mask!("viewer_volume_on")),
                 ("profile", mask!("kit_profile")),
+                ("dock_bounce", mask!("kit_dock_bounce")),
+                ("invite", mask!("kit_invite")),
+                ("pin", mask!("kit_pin")),
+                ("calls_receive", mask!("kit_calls_receive")),
+                ("group_reactions", mask!("kit_group_reactions")),
+                ("mark_unread", mask!("kit_mark_unread")),
+                ("create_poll", mask!("kit_create_poll")),
+                ("profile_message", mask!("kit_profile_message")),
+                ("profile_mute", mask!("kit_profile_mute")),
+                ("profile_unmute", mask!("kit_profile_unmute")),
+                ("profile_music_arrow", mask!("kit_profile_music_arrow")),
+                ("profile_song_play", mask!("kit_profile_song_play")),
+                ("profile_song_pause", mask!("kit_profile_song_pause")),
+                ("profile_song_download", mask!("kit_profile_song_download")),
+                ("profile_song_cancel", mask!("kit_profile_song_cancel")),
+                (
+                    "profile_song_corner_download",
+                    mask!("kit_profile_song_corner_download"),
+                ),
+                (
+                    "profile_song_corner_cancel",
+                    mask!("kit_profile_song_corner_cancel"),
+                ),
+                ("profile_set_photo", mask!("kit_profile_set_photo")),
+                ("profile_add_story", mask!("kit_profile_add_story")),
+                ("profile_edit_info", mask!("kit_profile_edit_info")),
+                ("profile_call", mask!("kit_profile_call")),
+                ("profile_more", mask!("kit_profile_more")),
+                ("profile_close", mask!("kit_profile_close")),
+                ("profile_edit", mask!("kit_profile_edit")),
+                ("profile_delete", mask!("kit_profile_delete")),
+                ("profile_block", mask!("kit_profile_block")),
+                ("profile_gifts", mask!("kit_profile_gifts")),
+                ("profile_posts", mask!("kit_profile_posts")),
+                ("rating_gifts", mask!("kit_rating_gifts")),
+                ("rating_users", mask!("kit_rating_users")),
+                ("rating_refund", mask!("kit_rating_refund")),
+                ("rating_crown", mask!("kit_rating_crown")),
+                ("rating_warning", mask!("kit_rating_warning")),
+                ("media_photos", mask!("kit_media_photos")),
+                ("media_videos", mask!("kit_media_videos")),
+                ("media_files", mask!("kit_media_files")),
+                ("media_music", mask!("kit_media_music")),
+                ("media_voice", mask!("kit_media_voice")),
+                ("media_links", mask!("kit_media_links")),
+                ("media_gif", mask!("kit_media_gif")),
+                ("gift_star", mask!("kit_gift_star")),
+                ("history_down", mask!("kit_history_down")),
                 ("dialog_sent", mask!("kit_dialog_sent")),
                 ("dialog_received", mask!("kit_dialog_received")),
                 ("dialog_sending", mask!("kit_dialog_sending")),
@@ -134,6 +194,10 @@ impl Icons {
                 ("add_account", mask!("kit_add_account")),
                 ("sidebar_menu", mask!("kit_sidebar_menu")),
                 ("settings_add", mask!("kit_settings_add")),
+                ("submenu_arrow", mask!("kit_submenu_arrow")),
+                ("reply", mask!("kit_reply")),
+                ("compose_reply", mask!("kit_compose_reply")),
+                ("reply_cancel", mask!("reply_cancel")),
                 ("edit", mask!("kit_edit")),
                 ("leave", mask!("kit_leave")),
                 ("info_back", mask!("kit_info_back")),
@@ -177,7 +241,11 @@ impl Icons {
             tail_in: mask!("bubble_tail_in"),
             tail_out: mask!("bubble_tail_out"),
             dropdown: mask!("intro_country_dropdown"),
-        }
+        };
+        result
+            .kit
+            .extend(include!(concat!(env!("OUT_DIR"), "/level_icons.rs")));
+        result
     }
 }
 

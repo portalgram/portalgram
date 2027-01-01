@@ -2,6 +2,7 @@ use crate::{Welcome, chats::unhex};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 use std::sync::Arc;
 pub struct Profile {
+    pub peer: Option<u64>,
     pub name: String,
     pub status: String,
     pub phone: String,
@@ -35,6 +36,10 @@ pub fn decode_profile(data: &str) -> Option<Profile> {
         .and_then(|b| String::from_utf8(b).ok())
         .unwrap_or_default();
     Some(Profile {
+        peer: fields
+            .next()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| *value != 0),
         phone,
         username,
         name,
@@ -162,6 +167,9 @@ impl Welcome {
                             }
                         }
                         "settings" => view.settings.open(),
+                        "profile" => {
+                            view.open_my_profile();
+                        }
                         _ => view.login.command(&format!("menu:{action}")),
                     }
                     cx.notify();
@@ -234,5 +242,35 @@ impl Welcome {
                     })),
             )
             .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn own_profile_id_does_not_depend_on_saved_messages_being_loaded() {
+        let hex = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|value| format!("{value:02x}"))
+                .collect::<String>()
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let old = format!(
+            "{}\t{}\t{}\t\t",
+            hex(b"Test"),
+            hex(png.get_ref()),
+            hex(b"Status")
+        );
+        assert_eq!(decode_profile(&hex(old.as_bytes())).unwrap().peer, None);
+        let current = format!("{old}\t9007199254740993");
+        assert_eq!(
+            decode_profile(&hex(current.as_bytes())).unwrap().peer,
+            Some(9007199254740993)
+        );
     }
 }

@@ -2,12 +2,84 @@ use gpui::{Img, RenderImage, img, prelude::*, px};
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 #[derive(Clone)]
+pub struct Monochrome {
+    original: Arc<image::ImageBuffer<image::Luma<f32>, Vec<f32>>>,
+    alpha: std::rc::Rc<RefCell<BTreeMap<(u32, u32), Arc<Vec<u8>>>>>,
+    rendered: std::rc::Rc<RefCell<BTreeMap<(u32, u32, u32), Arc<RenderImage>>>>,
+}
+
+impl Monochrome {
+    pub fn decode(bytes: &[u8]) -> Self {
+        let pixels = image::load_from_memory(bytes).unwrap().into_rgba8();
+        Self {
+            original: Arc::new(image::ImageBuffer::from_fn(
+                pixels.width(),
+                pixels.height(),
+                |x, y| image::Luma([f32::from(pixels.get_pixel(x, y)[3]) / 255.]),
+            )),
+            alpha: Default::default(),
+            rendered: Default::default(),
+        }
+    }
+    fn coverage(&self, size: (u32, u32)) -> Arc<Vec<u8>> {
+        self.alpha
+            .borrow_mut()
+            .entry(size)
+            .or_insert_with(|| {
+                let pixels = image::imageops::resize(
+                    &*self.original,
+                    size.0,
+                    size.1,
+                    image::imageops::FilterType::Lanczos3,
+                );
+                Arc::new(
+                    pixels
+                        .pixels()
+                        .map(|pixel| (pixel[0].clamp(0., 1.) * 255.).round() as u8)
+                        .collect(),
+                )
+            })
+            .clone()
+    }
+    pub fn render(&self, width: f32, height: f32, scale: f32, color: u32) -> Img {
+        let size = (
+            (width * scale).round().max(1.) as u32,
+            (height * scale).round().max(1.) as u32,
+        );
+        let key = (size.0, size.1, color);
+        let mut rendered = self.rendered.borrow_mut();
+        if !rendered.contains_key(&key) {
+            let alpha = self.coverage(size);
+            let pixels = image::RgbaImage::from_fn(size.0, size.1, |x, y| {
+                let a = alpha[(y * size.0 + x) as usize];
+                if a == 0 {
+                    image::Rgba([0, 0, 0, 0])
+                } else {
+                    image::Rgba([color as u8, (color >> 8) as u8, (color >> 16) as u8, a])
+                }
+            });
+            while rendered.len() >= 8 {
+                rendered.pop_first();
+            }
+            rendered.insert(key, Arc::new(RenderImage::new([image::Frame::new(pixels)])));
+        }
+        img(rendered[&key].clone()).w(px(width)).h(px(height))
+    }
+}
+
+#[derive(Clone)]
 pub struct Raster {
     original: Arc<image::RgbaImage>,
     rendered: Arc<RefCell<BTreeMap<(u32, u32), Arc<RenderImage>>>>,
 }
 
 impl Raster {
+    pub(crate) fn from_pixels(pixels: image::RgbaImage) -> Self {
+        Self {
+            original: Arc::new(pixels),
+            rendered: Arc::new(RefCell::new(BTreeMap::new())),
+        }
+    }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let pixels = image::load_from_memory(bytes).ok()?.into_rgba8();
         if pixels.width() > 4096 || pixels.height() > 4096 {
@@ -95,6 +167,30 @@ pub fn resize(original: &image::RgbaImage, width: u32, height: u32) -> image::Rg
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn monochrome_cache_preserves_alpha_and_reuses_scaled_masks() {
+        let pixels = image::RgbaImage::from_fn(29, 23, |x, y| {
+            image::Rgba([41, 128, 203, ((x * 13 + y * 7) % 256) as u8])
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        pixels
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let mask = super::Monochrome::decode(bytes.get_ref());
+        let coverage = mask.coverage((17, 11));
+        let reference = super::resize(&pixels, 17, 11);
+        assert!(
+            reference
+                .pixels()
+                .zip(coverage.iter())
+                .all(|(pixel, alpha)| pixel[3].abs_diff(*alpha) <= 1)
+        );
+        assert!(std::sync::Arc::ptr_eq(&coverage, &mask.coverage((17, 11))));
+        mask.render(17., 11., 1., 0x123456);
+        mask.render(17., 11., 1., 0xabcdef);
+        assert_eq!(mask.alpha.borrow().len(), 1);
+        assert_eq!(mask.rendered.borrow().len(), 2);
+    }
     #[test]
     fn filtering_preserves_ink_without_transparent_color_halos() {
         let image = image::RgbaImage::from_fn(24, 24, |x, _| {

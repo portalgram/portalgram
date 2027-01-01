@@ -21,13 +21,20 @@ fn unhex(data: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn run(client: &mut Backend, send: bool, media: bool) -> Result<(), String> {
+fn run(
+    client: &mut Backend,
+    send: bool,
+    media: bool,
+    artwork: bool,
+    photos: bool,
+) -> Result<(), String> {
     let started = Instant::now();
     let mut saved = None;
     let mut before = BTreeSet::new();
     let mut ids = BTreeSet::new();
     let mut submitted = None;
     let mut accepted = None;
+    let mut photo_depth = 0;
     loop {
         if client.stopped() {
             return Err("The backend stopped".to_owned());
@@ -78,6 +85,19 @@ fn run(client: &mut Backend, send: bool, media: bool) -> Result<(), String> {
                         ))
                     })
                     .collect::<Vec<_>>();
+                if photos {
+                    if photo_id(&payload).is_none() && photo_depth < 19 {
+                        photo_depth += 1;
+                        client
+                            .send("history:older")
+                            .map_err(|error| error.to_string())?;
+                        continue;
+                    }
+                    return verify_photos(client, saved.unwrap(), &payload);
+                }
+                if artwork {
+                    return verify_artwork(client, saved.unwrap(), &payload);
+                }
                 if media {
                     match playback(client, saved.unwrap(), &payload) {
                         Err(error)
@@ -251,6 +271,60 @@ fn playback(client: &mut Backend, peer: u64, history: &str) -> Result<(), String
     Ok(())
 }
 
+fn verify_artwork(client: &mut Backend, peer: u64, history: &str) -> Result<(), String> {
+    use std::hash::{Hash, Hasher};
+    let id = history
+        .lines()
+        .skip(1)
+        .filter_map(|row| {
+            let fields = row.split('\t').collect::<Vec<_>>();
+            (fields.len() > 22
+                && fields.get(fields.len() - 2) == Some(&"0")
+                && fields.get(fields.len() - 3) == Some(&"0")
+                && fields.get(fields.len() - 4) == Some(&"1"))
+            .then(|| fields[0].parse::<i64>().ok())
+            .flatten()
+        })
+        .last()
+        .ok_or("No artwork in current Saved Messages slice")?;
+    let started = Instant::now();
+    let mut requested = started - Duration::from_secs(1);
+    let mut frames = 0;
+    let mut unique = BTreeSet::new();
+    let mut times = Vec::new();
+    while started.elapsed() < Duration::from_secs(4) {
+        if requested.elapsed() > Duration::from_millis(120) {
+            client
+                .send(&format!("artwork:{id}|256"))
+                .map_err(|error| error.to_string())?;
+            requested = Instant::now();
+        }
+        if let Some((image, _dpr, _bottom)) = client.artwork.lock().unwrap().remove(&(peer, id)) {
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            image.as_raw().hash(&mut hash);
+            unique.insert(hash.finish());
+            frames += 1;
+            times.push(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let mut intervals = times
+        .windows(2)
+        .map(|pair| pair[1].duration_since(pair[0]).as_secs_f64() * 1000.)
+        .collect::<Vec<_>>();
+    if intervals.is_empty() {
+        return Err("No changing artwork frames were decoded".into());
+    }
+    intervals.sort_by(f64::total_cmp);
+    println!(
+        "Artwork shared memory: decoded={frames}, distinct={}, p50_ms={:.1}, p95_ms={:.1}",
+        unique.len(),
+        intervals[intervals.len() / 2],
+        intervals[(intervals.len() - 1) * 95 / 100]
+    );
+    Ok(())
+}
+
 fn main() {
     let send = std::env::args().skip(1).any(|s| s == "--send-saved-test");
     let mut client = match Backend::start() {
@@ -261,7 +335,11 @@ fn main() {
         }
     };
     let media = std::env::args().skip(1).any(|s| s == "--play-saved-media");
-    let result = run(&mut client, send, media);
+    let artwork = std::env::args()
+        .skip(1)
+        .any(|s| s == "--read-saved-artwork");
+    let photos = std::env::args().skip(1).any(|s| s == "--read-saved-photos");
+    let result = run(&mut client, send, media, artwork, photos);
     let directory = std::env::current_exe()
         .unwrap()
         .parent()
@@ -282,4 +360,56 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+}
+
+fn photo_id(history: &str) -> Option<i64> {
+    history
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields = line.split('\t').collect::<Vec<_>>();
+            let start = fields.len().checked_sub(9)?;
+            if fields[start] != "1"
+                || fields[start + 1].parse::<u32>().ok()? == 0
+                || fields[start + 2].parse::<u32>().ok()? == 0
+            {
+                return None;
+            }
+            fields[0].parse::<i64>().ok()
+        })
+        .last()
+}
+
+fn verify_photos(client: &mut Backend, peer: u64, history: &str) -> Result<(), String> {
+    let id = photo_id(history).ok_or("No photo in the loaded Saved Messages history.")?;
+    let worker = portalgram::media::worker::Worker::default();
+    for full in [false, true] {
+        client
+            .send(&format!("media:{id}|{}", u8::from(full)))
+            .map_err(|error| error.to_string())?;
+        let started = Instant::now();
+        loop {
+            if started.elapsed() > Duration::from_secs(35) {
+                return Err("Timed out waiting for photo data.".into());
+            }
+            if let Ok(Event::Media(data)) = client.events.recv_timeout(Duration::from_millis(25)) {
+                worker.submit(data);
+            }
+            if let Ok(decoded) = worker.results.try_recv() {
+                if decoded.key != (peer, id) || decoded.full != full {
+                    continue;
+                }
+                let pixels = decoded.image?;
+                println!(
+                    "photo_full={} dimensions={}x{} decoded_bytes={}",
+                    full,
+                    pixels.width(),
+                    pixels.height(),
+                    pixels.as_raw().len()
+                );
+                break;
+            }
+        }
+    }
+    Ok(())
 }

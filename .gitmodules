@@ -1,0 +1,3 @@
+[submodule "vendor/rlottie"]
+	path = vendor/rlottie
+	url = https://github.com/desktop-app/rlottie.git

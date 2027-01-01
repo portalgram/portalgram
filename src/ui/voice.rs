@@ -5,7 +5,8 @@ pub struct Voice {
     pub waveform: Vec<u8>,
     pub observed: std::time::Instant,
     pub from_progress: f32,
-    pub previous_playing: bool,
+    pub from_pause: f32,
+    pub epoch: u64,
     pub transition: std::time::Instant,
     pub duration: i64,
     pub playing: bool,
@@ -21,10 +22,7 @@ impl Welcome {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let t = (voice.transition.elapsed().as_secs_f32() / 0.18).min(1.);
-        let t = 1. - (1. - t).powi(3);
-        let from = if voice.previous_playing { 1. } else { 0. };
-        let pause = from + (if voice.playing { 1. } else { 0. } - from) * t;
+        let pause = voice.pause_amount();
         let progress = voice.value();
         let waveform_width = (width - 44. - 12. - 38.).max(3.);
         let active_width = (waveform_width * progress / 1000.).round();
@@ -190,6 +188,11 @@ mod tests {
 }
 
 impl Voice {
+    pub fn pause_amount(&self) -> f32 {
+        let t = (self.transition.elapsed().as_secs_f32() / 0.18).min(1.);
+        let t = 1. - (1. - t).powi(3);
+        self.from_pause + ((if self.playing { 1. } else { 0. }) - self.from_pause) * t
+    }
     pub fn value_after(&self, elapsed: std::time::Duration) -> f32 {
         let t = (elapsed.as_secs_f32() / 0.2).min(1.);
         self.from_progress + (self.progress as f32 - self.from_progress) * t
@@ -198,6 +201,19 @@ impl Voice {
         self.value_after(self.observed.elapsed())
     }
     pub fn reconcile(&mut self, old: &Self) {
+        if self.playing == old.playing {
+            self.transition = old.transition;
+            self.from_pause = old.from_pause;
+        } else {
+            self.from_pause = old.pause_amount();
+        }
+        if self.epoch != old.epoch || (!self.playing && self.progress == 0 && old.progress > 0) {
+            self.from_progress = self.progress as f32;
+            return;
+        }
+        if self.progress < old.progress {
+            self.progress = old.progress;
+        }
         if self.progress == old.progress {
             self.observed = old.observed;
             self.from_progress = old.from_progress;
@@ -215,7 +231,8 @@ mod playback_tests {
             waveform: Vec::new(),
             observed: std::time::Instant::now(),
             from_progress: 0.,
-            previous_playing: true,
+            from_pause: 1.,
+            epoch: 0,
             transition: std::time::Instant::now(),
             duration: 2000,
             playing: true,
@@ -244,5 +261,30 @@ mod playback_tests {
             next.value_after(std::time::Duration::from_millis(200)),
             300.
         );
+    }
+
+    #[test]
+    fn stale_samples_cannot_rewind_waveform_but_restart_can() {
+        let mut old = voice(400);
+        old.from_progress = 400.;
+        let mut stale = voice(350);
+        stale.reconcile(&old);
+        assert_eq!(stale.value_after(std::time::Duration::from_secs(1)), 400.);
+        let mut restarted = voice(0);
+        restarted.epoch = 1;
+        restarted.reconcile(&old);
+        assert_eq!(restarted.value_after(std::time::Duration::ZERO), 0.);
+    }
+
+    #[test]
+    fn reversing_pause_transition_keeps_the_current_opacity() {
+        let mut old = voice(0);
+        old.from_pause = 0.;
+        old.transition -= std::time::Duration::from_millis(50);
+        let amount = old.pause_amount();
+        let mut paused = voice(0);
+        paused.playing = false;
+        paused.reconcile(&old);
+        assert!((paused.from_pause - amount).abs() < 0.02);
     }
 }

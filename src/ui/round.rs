@@ -72,15 +72,10 @@ impl Welcome {
             1. - t
         };
         let amount = shown.max(grabbed);
-        let extrapolated = if message.round_playing && duration > 0 {
-            message.round_observed.elapsed().as_secs_f32().min(0.12) * 1000. / duration as f32
-        } else {
-            0.
-        };
         let value = seeking
             .filter(|seek| seek.dragging)
             .map(|seek| seek.progress)
-            .unwrap_or(message.round_progress + extrapolated)
+            .unwrap_or(message.round_value())
             .clamp(0., 1.);
         if t < 1. || grabbed > 0. && grabbed < 1. || message.round_playing {
             window.request_animation_frame();
@@ -175,6 +170,11 @@ impl Welcome {
                 }),
             )
             .on_click(cx.listener(move |view, _, _, cx| {
+                if !view.login.selected_messages.is_empty() {
+                    view.login.toggle_selection(id);
+                    cx.notify();
+                    return;
+                }
                 if view
                     .round_seek
                     .as_ref()

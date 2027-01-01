@@ -3,6 +3,7 @@ use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
 use std::time::Instant;
 
 pub struct Confirm {
+    command: Option<String>,
     text: String,
     accept: String,
     cancel: String,
@@ -15,12 +16,20 @@ impl Confirm {
         let data = String::from_utf8(unhex(data)?).ok()?;
         let mut fields = data.split('\t');
         Some(Self {
+            command: None,
             text: String::from_utf8(unhex(fields.next()?)?).ok()?,
             accept: String::from_utf8(unhex(fields.next()?)?).ok()?,
             cancel: String::from_utf8(unhex(fields.next()?)?).ok()?,
             shown: true,
             changed: Instant::now(),
         })
+    }
+    pub fn decode_action(data: &str) -> Option<Self> {
+        let (token, data) = data.split_once('|')?;
+        let token = token.parse::<u64>().ok()?;
+        let mut state = Self::decode(data)?;
+        state.command = Some(format!("context_confirm:{token}"));
+        Some(state)
     }
     pub fn close(&mut self) {
         self.shown = false;
@@ -32,6 +41,39 @@ impl Confirm {
 }
 
 impl Welcome {
+    pub fn accept_confirmation(
+        &mut self,
+        origin: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let command = self
+            .login
+            .warning
+            .as_ref()
+            .and_then(|state| state.command.clone());
+        if let Some(state) = self.login.warning.as_mut() {
+            state.close();
+        }
+        if let Some(command) = command {
+            self.login.command(&command);
+        } else {
+            self.change_theme("menu:night_confirm", origin, cx);
+        }
+    }
+
+    pub fn cancel_confirmation(&mut self) {
+        if let Some(state) = self.login.warning.as_mut() {
+            let command = state
+                .command
+                .as_ref()
+                .map(|command| command.replace("context_confirm:", "context_cancel:"));
+            state.close();
+            if let Some(command) = command {
+                self.login.command(&command);
+            }
+        }
+        self.cancel_theme_transition();
+    }
     pub fn confirmation(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(state) = self.login.warning.as_ref().filter(|s| s.visible()) else {
             return div();
@@ -77,10 +119,7 @@ impl Welcome {
                         opacity
                     })
                     .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(state) = &mut view.login.warning {
-                            state.close();
-                        }
-                        view.cancel_theme_transition();
+                        view.cancel_confirmation();
                         cx.notify();
                     })),
             )
@@ -115,19 +154,13 @@ impl Welcome {
                             .gap(px(6.))
                             .child(button("night-cancel", state.cancel.clone(), cx).on_click(
                                 cx.listener(|view, _, _, cx| {
-                                    if let Some(state) = &mut view.login.warning {
-                                        state.close();
-                                    }
-                                    view.cancel_theme_transition();
+                                    view.cancel_confirmation();
                                     cx.notify();
                                 }),
                             ))
                             .child(button("night-accept", state.accept.clone(), cx).on_click(
                                 cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
-                                    if let Some(state) = &mut view.login.warning {
-                                        state.close();
-                                    }
-                                    view.change_theme("menu:night_confirm", event.position(), cx);
+                                    view.accept_confirmation(event.position(), cx);
                                     cx.notify();
                                 }),
                             )),

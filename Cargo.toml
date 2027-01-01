@@ -11,7 +11,10 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff", "pnm"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 [build-dependencies]
 resvg = { version = "0.49.0", default-features = false }
 embed-resource = "3.0.12"
@@ -24,3 +27,11 @@ path = "tools/prepare_icons.rs"
 [[example]]
 name = "backend_probe"
 path = "tools/backend_probe.rs"
+
+[[example]]
+name = "media_probe"
+path = "tools/media_probe.rs"
+
+[[example]]
+name = "playback_probe"
+path = "tools/playback_probe.rs"

@@ -74,7 +74,7 @@ pub struct FolderTransition {
 }
 
 impl Welcome {
-    fn dialog_text(&self, id: &str, fallback: &str) -> String {
+    pub(crate) fn dialog_text(&self, id: &str, fallback: &str) -> String {
         self.login
             .settings_rows
             .iter()
@@ -85,11 +85,7 @@ impl Welcome {
 
     fn dialogs_panel(&self, chats: &[Chat], folder: bool, cx: &mut Context<Self>) -> Div {
         let mut list = div().w_full().flex_shrink_0().flex().flex_col();
-        for chat in chats.iter().filter(|chat| {
-            chat.name
-                .to_lowercase()
-                .contains(&self.login.search.to_lowercase())
-        }) {
+        for chat in chats.iter().filter(|_| !self.search_active()) {
             let id = chat.id;
             let active = self.login.selected_chat == Some(id);
             let right =
@@ -255,7 +251,7 @@ impl Welcome {
                 40.,
                 cx,
             )
-            .child(if folder {
+            .child(if folder || self.search_active() {
                 self.icons.back.render()
             } else {
                 self.icons.menu.render()
@@ -264,7 +260,10 @@ impl Welcome {
                 if view.login.folder_animating() {
                     return;
                 }
-                if folder {
+                if view.search_active() || (folder && view.login.search_focused) {
+                    view.clear_dialog_search();
+                    view.login.search_focused = false;
+                } else if folder {
                     view.login.command("folder:0");
                 } else {
                     view.login.menu = true;
@@ -285,7 +284,7 @@ impl Welcome {
             .when(folder || self.rail_width() == 0., |header| {
                 header.child(header_button)
             });
-        if folder {
+        if folder && !self.login.search_focused && !self.search_active() {
             header = header.child(
                 div()
                     .flex_1()
@@ -301,32 +300,9 @@ impl Welcome {
                             .unwrap_or_else(|| "Archived chats".to_owned()),
                     ),
             );
+            header = header.child(self.archive_search_button(cx));
         } else {
-            header = header.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(36.))
-                    .id("dialogs-search-field")
-                    .cursor(gpui::CursorStyle::IBeam)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.login.search_focused = true;
-                        window.focus(&view.focus, cx);
-                        cx.notify();
-                    }))
-                    .rounded(px(18.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .bg(rgb(self.color(0x242f3d)))
-                    .text_color(rgb(self.color(0x708499)))
-                    .text_size(px(13.))
-                    .child(if self.login.search.is_empty() {
-                        self.dialog_text("search", "Search")
-                    } else {
-                        self.login.search.clone()
-                    }),
-            );
+            header = header.child(self.dialog_search_field(cx));
         }
         div()
             .w(px(320.))
@@ -342,30 +318,33 @@ impl Welcome {
                     } else {
                         "dialogs-main-scroll"
                     })
+                    .when(self.search_active(), |d| {
+                        d.track_scroll(&self.dialog_search_scroll())
+                    })
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(
-                        if self.login.loading_dialogs
-                            || (self.login.folder_pending
-                                && folder == self.login.folder
-                                && chats.is_empty())
-                        {
-                            div()
-                                .h(px(160.))
-                                .w_full()
-                                .flex()
-                                .justify_center()
-                                .items_center()
-                                .text_size(px(13.))
-                                .text_color(rgb(self.color(0x708499)))
-                                .child(self.dialog_text("loading", "Loading..."))
-                        } else {
-                            let elapsed =
-                                (self.login.dialogs_shown.elapsed().as_secs_f32() / 0.2).min(1.);
-                            list.opacity((1. - (elapsed - 1.).powi(2)).max(0.).sqrt())
-                        },
-                    ),
+                    .child(if self.search_active() {
+                        self.dialog_search_results(cx)
+                    } else if self.login.loading_dialogs
+                        || (self.login.folder_pending
+                            && folder == self.login.folder
+                            && chats.is_empty())
+                    {
+                        div()
+                            .h(px(160.))
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .text_size(px(13.))
+                            .text_color(rgb(self.color(0x708499)))
+                            .child(self.dialog_text("loading", "Loading..."))
+                    } else {
+                        let elapsed =
+                            (self.login.dialogs_shown.elapsed().as_secs_f32() / 0.2).min(1.);
+                        list.opacity((1. - (elapsed - 1.).powi(2)).max(0.).sqrt())
+                    }),
             )
     }
 

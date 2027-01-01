@@ -1,7 +1,21 @@
 use crate::{Welcome, chats::unhex};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
+pub struct ReplyPreview {
+    pub id: i64,
+    pub sender: String,
+    pub text: String,
+    pub foreground: u32,
+    pub background: u32,
+    pub height: f32,
+}
+
 pub struct Message {
+    pub document: Option<portalgram::media::document::Document>,
+    pub playback_epoch: u64,
+    pub media: Option<portalgram::media::Attachment>,
+    pub artwork: bool,
+    pub reply: Option<ReplyPreview>,
     pub id: i64,
     pub out: bool,
     pub time: String,
@@ -11,6 +25,7 @@ pub struct Message {
     pub receipt: u8,
     pub round_audio: bool,
     pub round_progress: f32,
+    pub round_from: f32,
     pub round_playing: bool,
     pub round_observed: std::time::Instant,
     pub round_state_changed: std::time::Instant,
@@ -36,7 +51,8 @@ pub fn decode(data: &str) -> Option<(u64, Vec<Message>)> {
                         waveform: unhex(f.next()?)?,
                         observed: std::time::Instant::now(),
                         from_progress: 0.,
-                        previous_playing: false,
+                        from_pause: 0.,
+                        epoch: 0,
                         transition: std::time::Instant::now(),
                         duration: f.next()?.parse().ok()?,
                         playing: f.next()? == "1",
@@ -70,13 +86,71 @@ pub fn decode(data: &str) -> Option<(u64, Vec<Message>)> {
                     .unwrap_or_default(),
                 round_audio: f.next() == Some("1"),
                 round_progress: f.next().and_then(|v| v.parse().ok()).unwrap_or(0.),
+                round_from: 0.,
                 round_playing: f.next() == Some("1"),
                 round_observed: std::time::Instant::now(),
                 round_state_changed: std::time::Instant::now(),
+                reply: match f
+                    .next()
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .filter(|id| *id != 0)
+                {
+                    Some(id) => Some(ReplyPreview {
+                        id,
+                        sender: String::from_utf8(unhex(f.next()?)?).ok()?,
+                        text: String::from_utf8(unhex(f.next()?)?).ok()?,
+                        foreground: u32::from_str_radix(f.next()?, 16).ok()?,
+                        background: u32::from_str_radix(f.next()?, 16).ok()?,
+                        height: f.next()?.parse::<f32>().ok()?.clamp(20., 100.),
+                    }),
+                    None => None,
+                },
+                artwork: f.next() == Some("1"),
+                media: match f.next() {
+                    Some(kind @ ("1" | "2" | "3")) => Some(portalgram::media::Attachment {
+                        kind: if kind == "1" {
+                            portalgram::media::Kind::Photo
+                        } else if kind == "2" {
+                            portalgram::media::Kind::Video
+                        } else {
+                            portalgram::media::Kind::Animation
+                        },
+                        width: f.next()?.parse::<u32>().ok()?.clamp(1, 16384),
+                        height: f.next()?.parse::<u32>().ok()?.clamp(1, 16384),
+                        album: f.next()?.parse().ok()?,
+                        duration_ms: f.next()?.parse().ok()?,
+                        caption: String::from_utf8(unhex(f.next()?)?).ok()?,
+                    }),
+                    _ => None,
+                },
+                document: if f.next() == Some("1") {
+                    Some(portalgram::media::document::Document {
+                        name: String::from_utf8(unhex(f.next()?)?).ok()?,
+                        mime: String::from_utf8(unhex(f.next()?)?).ok()?,
+                        size: f.next()?.parse().ok()?,
+                        transferred: f.next()?.parse().ok()?,
+                        loaded: f.next()? == "1",
+                        loading: f.next()? == "1",
+                        thumbnail: f.next()? == "1",
+                        image: f.next()? == "1",
+                        status: String::from_utf8(unhex(f.next()?)?).ok()?,
+                        caption: String::from_utf8(unhex(f.next()?)?).ok()?,
+                    })
+                } else {
+                    None
+                },
+                playback_epoch: f.next().and_then(|value| value.parse().ok()).unwrap_or(0),
             })
         })
         .collect::<Option<Vec<_>>>()?;
     Some((peer, messages))
+}
+
+impl Message {
+    pub fn round_value(&self) -> f32 {
+        let t = (self.round_observed.elapsed().as_secs_f32() / 0.1).min(1.);
+        (self.round_from + (self.round_progress - self.round_from) * t).clamp(0., 1.)
+    }
 }
 impl Welcome {
     pub fn history(&self, window: &mut gpui::Window, cx: &mut Context<Self>) -> Div {
@@ -105,6 +179,85 @@ impl Welcome {
                 && next.is_some_and(|n| {
                     crate::ui::bubble::attached(message.group.as_ref(), n.group.as_ref())
                 });
+            if message.artwork {
+                messages =
+                    messages.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_shrink_0()
+                            .mt(px(6.))
+                            .mb(px(2.))
+                            .when(message.out, |row| row.justify_end())
+                            .child(self.message_anchor(
+                                vec![message.id],
+                                self.artwork(message, window, cx),
+                            )),
+                    );
+                continue;
+            }
+            if let Some(document) = &message.document {
+                messages = messages.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_shrink_0()
+                        .mt(px(6.))
+                        .mb(px(2.))
+                        .when(message.out, |row| row.justify_end())
+                        .child(self.message_anchor(
+                            vec![message.id],
+                            self.document_message(message, document, window, cx),
+                        )),
+                );
+                continue;
+            }
+            if let Some(media) = &message.media {
+                if media.album != 0 {
+                    let group = self
+                        .login
+                        .messages
+                        .iter()
+                        .filter(|item| {
+                            item.media
+                                .as_ref()
+                                .is_some_and(|item| item.album == media.album)
+                        })
+                        .collect::<Vec<_>>();
+                    if group.len() > 1 {
+                        if group[0].id == message.id {
+                            messages = messages.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .mt(px(6.))
+                                    .mb(px(2.))
+                                    .when(message.out, |row| row.justify_end())
+                                    .child(self.message_anchor(
+                                        group.iter().map(|message| message.id).collect(),
+                                        self.media_album(&group, window, cx),
+                                    )),
+                            );
+                        }
+                        continue;
+                    }
+                }
+                messages = messages.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_shrink_0()
+                        .mt(px(6.))
+                        .mb(px(2.))
+                        .when(message.out, |row| row.justify_end())
+                        .child(self.message_anchor(
+                            vec![message.id],
+                            self.media_message(message, media, window, cx),
+                        )),
+                );
+                continue;
+            }
             if let Some(duration) = message.round {
                 messages = messages.child(
                     div()
@@ -114,13 +267,16 @@ impl Welcome {
                         .mt(px(6.))
                         .mb(px(2.))
                         .flex_shrink_0()
-                        .child(self.round(message, duration, window, cx)),
+                        .child(self.message_anchor(
+                            vec![message.id],
+                            self.round(message, duration, window, cx),
+                        )),
                 );
                 continue;
             }
             let id = message.id;
             let hidden = message.spoiler && !self.login.revealed.contains(&id);
-            let (bubble_width, bubble_height) = crate::ui::bubble::geometry(
+            let (mut bubble_width, mut bubble_height) = crate::ui::bubble::geometry(
                 &message.text,
                 &message.time,
                 (f32::from(window.viewport_size().width) - self.content_left() - 72.).min(430.),
@@ -131,6 +287,34 @@ impl Welcome {
                 },
                 window,
             );
+            let reply_height = message
+                .reply
+                .as_ref()
+                .map(|reply| reply.height)
+                .unwrap_or(0.);
+            if let Some(reply) = &message.reply {
+                let available =
+                    (f32::from(window.viewport_size().width) - self.content_left() - 72.).min(430.);
+                let name = crate::ui::text::Layout::new(
+                    &reply.sender,
+                    available - 39.,
+                    13.,
+                    reply.foreground,
+                    18.,
+                    window,
+                );
+                let preview = crate::ui::text::Layout::new(
+                    &reply.text.replace(['\r', '\n'], " "),
+                    available - 39.,
+                    13.,
+                    0xffffff,
+                    18.,
+                    window,
+                );
+                bubble_width =
+                    bubble_width.max((name.width.max(preview.width) + 39.).min(available));
+                bubble_height += reply_height;
+            }
             let bubble = div()
                 .relative()
                 .id(("bubble", id as u64))
@@ -143,6 +327,11 @@ impl Welcome {
                     }),
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
+                    if !view.login.selected_messages.is_empty() {
+                        view.login.toggle_selection(id);
+                        cx.notify();
+                        return;
+                    }
                     view.login.revealed.insert(id);
                     cx.notify();
                 }))
@@ -152,7 +341,37 @@ impl Welcome {
                 })
                 .px(px(11.))
                 .py(px(8.))
+                .flex()
+                .flex_col()
                 .child(self.sending_bubble_chrome(message.out, attached_top, attached_bottom, 1.))
+                .when(self.login.selected_messages.contains(&id), |bubble| {
+                    bubble.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(16.))
+                            .bg(gpui::rgba(0x4082bc40)),
+                    )
+                })
+                .when_some(message.reply.as_ref(), |bubble, reply| {
+                    bubble.child(
+                        self.reply_preview(reply, bubble_width - 22.)
+                            .cursor_pointer()
+                            .on_click(cx.listener({
+                                let target = reply.id;
+                                move |view, _, _, cx| {
+                                    if view.login.selected_messages.is_empty() {
+                                        view.jump_to_reply(target);
+                                    } else {
+                                        view.login.toggle_selection(id);
+                                    }
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            }))
+                            .mb(px(crate::ui::metrics::REPLY_BOTTOM)),
+                    )
+                })
                 .child(if !hidden && message.voice.is_some() {
                     self.voice(
                         message.id,
@@ -208,7 +427,7 @@ impl Welcome {
                     .w_full()
                     .flex()
                     .when(message.out, |s| s.justify_end())
-                    .child(bubble),
+                    .child(self.message_anchor(vec![message.id], bubble)),
             );
         }
         div()
@@ -239,7 +458,89 @@ impl Welcome {
                     .bg(rgb(self.color(0x17212b)))
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .when(self.login.selected_messages.is_empty(), |header| {
+                        header.child(
+                            div()
+                                .id("peer-profile-header")
+                                .flex_1()
+                                .h_full()
+                                .cursor_pointer()
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .child(title)
+                                .when_some(
+                                    self.login.peer_status.as_ref().filter(|(peer, _, _)| {
+                                        Some(*peer) == self.login.selected_chat && !saved
+                                    }),
+                                    |header, (_, status, online)| {
+                                        header.child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::NORMAL)
+                                                .text_color(rgb(self.color(if *online {
+                                                    0x6ab3f6
+                                                } else {
+                                                    0x708499
+                                                })))
+                                                .child(status.clone()),
+                                        )
+                                    },
+                                )
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    if let Some((peer, _, _)) =
+                                        view.login.peer_status.as_ref().filter(|(peer, _, _)| {
+                                            Some(*peer) == view.login.selected_chat
+                                        })
+                                    {
+                                        view.open_user_profile(*peer);
+                                    }
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(self.login.selected_messages.is_empty(), |header| {
+                        header.child(self.history_search_button(cx))
+                    })
+                    .when(!self.login.selected_messages.is_empty(), |header| {
+                        header
+                            .child(
+                                div()
+                                    .id("clear-message-selection")
+                                    .size(px(40.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(self.icons.close.render())
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.login.selected_messages.clear();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(self.login.selected_messages.len().to_string()),
+                            )
+                            .child(
+                                div()
+                                    .id("selected-message-actions")
+                                    .size(px(40.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(self.icons.kit["title_menu_dots"].render())
+                                    .on_click(cx.listener(
+                                        |view, event: &gpui::ClickEvent, _, cx| {
+                                            view.open_selection_context(event.position());
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                    }),
             )
             .child(
                 div()
@@ -249,6 +550,7 @@ impl Welcome {
                     .overflow_y_scroll()
                     .track_scroll(&self.history_scroll)
                     .on_scroll(cx.listener(|view, _, _, cx| {
+                        view.cancel_history_navigation();
                         if !view.login.loading_older
                             && !view.login.messages.is_empty()
                             && f32::from(view.history_scroll.offset().y).abs() < 96.
@@ -269,6 +571,33 @@ impl Welcome {
                         ),
                     ),
             )
+            .when(self.navigation.detached, |root| {
+                root.child(
+                    div()
+                        .id("history-latest")
+                        .absolute()
+                        .right(px(22.))
+                        .bottom(px(self.compose_field_height(window) + 16.))
+                        .size(px(44.))
+                        .rounded_full()
+                        .bg(rgb(self.color(0x17212b)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(self.icons.kit["history_down"].render())
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.cancel_history_navigation();
+                            view.navigation.detached = false;
+                            if let Some(peer) = view.login.selected_chat {
+                                view.login.messages.clear();
+                                view.login.command(&format!("open:{peer}"));
+                                view.history_scroll.scroll_to_bottom();
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
             .when(self.login.can_send, |root| {
                 root.child(self.composer(window, cx))
             })
@@ -304,6 +633,128 @@ impl Welcome {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn document_payload_never_promotes_filename_extensions_to_media() {
+        for extension in [
+            "png", "jpg", "webm", "webp", "mkv", "mov", "exe", "svg", "stl",
+        ] {
+            let name = format!("example.{extension}");
+            let hex = |text: &str| {
+                text.as_bytes()
+                    .iter()
+                    .map(|value| format!("{value:02x}"))
+                    .collect::<String>()
+            };
+            let fields = vec![
+                "8".into(),
+                "1".into(),
+                hex("12:34"),
+                String::new(),
+                "0".into(),
+                "0".into(),
+                "1000".into(),
+                "42".into(),
+                "0".into(),
+                "1".into(),
+                "1".into(),
+                "0".into(),
+                "0".into(),
+                "3".into(),
+                String::new(),
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                "1".into(),
+                hex(&name),
+                hex("video/mp4"),
+                "123456".into(),
+                "123456".into(),
+                "1".into(),
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                hex("120.6 KB"),
+                String::new(),
+                "7".into(),
+            ];
+            let (_, messages) =
+                super::decode(&hex(&format!("42\n{}\n", fields.join("\t")))).unwrap();
+            assert!(messages[0].media.is_none());
+            let document = messages[0].document.as_ref().unwrap();
+            assert_eq!(document.name, name);
+            assert_eq!(document.size, 123456);
+            assert!(document.loaded);
+            assert_eq!(messages[0].playback_epoch, 7);
+        }
+    }
+    #[test]
+    fn history_preserves_media_caption_album_and_duration() {
+        let fields = [
+            "8",
+            "1",
+            "31323a3330",
+            "",
+            "0",
+            "0",
+            "1000",
+            "42",
+            "0",
+            "1",
+            "1",
+            "0",
+            "0",
+            "3",
+            "",
+            "0",
+            "0",
+            "0",
+            "0",
+            "0",
+            "2",
+            "1920",
+            "1080",
+            "18446744073709551600",
+            "12345",
+            "43617074696f6e0a6c696e652032",
+        ];
+        let payload = format!("42\n{}\n", fields.join("\t"));
+        let encoded = payload
+            .as_bytes()
+            .iter()
+            .map(|value| format!("{value:02x}"))
+            .collect::<String>();
+        let (_, messages) = super::decode(&encoded).unwrap();
+        let media = messages[0].media.as_ref().unwrap();
+        assert_eq!(media.kind, portalgram::media::Kind::Video);
+        assert_eq!((media.width, media.height), (1920, 1080));
+        assert_eq!(media.album, 18446744073709551600);
+        assert_eq!(media.duration_ms, 12345);
+        assert_eq!(media.caption, "Caption\nline 2");
+        assert!(!messages[0].artwork);
+    }
+    #[test]
+    fn history_decodes_reply_colors_and_artwork_without_changing_text() {
+        let payload = "42\n8\t1\t31323a3330\t313233\t0\t0\t1000\t42\t0\t1\t1\t0\t0\t3\t\t0\t0\t0\t7\t416c696365\t4f726967696e616c\t6ab3f3\t6ab3f31a\t44\t1\n";
+        let encoded = payload
+            .as_bytes()
+            .iter()
+            .map(|value| format!("{value:02x}"))
+            .collect::<String>();
+        let (_, messages) = super::decode(&encoded).unwrap();
+        let reply = messages[0].reply.as_ref().unwrap();
+        assert_eq!(
+            (reply.id, reply.sender.as_str(), reply.text.as_str()),
+            (7, "Alice", "Original")
+        );
+        assert_eq!(reply.background, 0x6ab3f31a);
+        assert_eq!(reply.height, 44.);
+        assert!(messages[0].artwork);
+        assert_eq!(messages[0].text, "123");
+    }
+
     #[test]
     fn history_preserves_direction_and_spoiler_state() {
         let hex = |text: &str| {

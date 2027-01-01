@@ -1,6 +1,9 @@
 use crate::{Welcome, platform};
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb};
 use std::time::Instant;
+mod choice;
+mod notifications;
+pub mod preferences;
 
 const ARTWORK: [&[u8]; 6] = [
     include_bytes!("../assets/icons/iconmain.ico"),
@@ -25,9 +28,14 @@ pub enum Page {
     PortalGram,
     Appearance,
     Folders,
+    Notifications,
+    Reactions,
 }
 
 pub struct State {
+    pub choice: Option<choice::Choice>,
+    pub preference_thumb_hover: Option<String>,
+    pub preference_drag: Option<String>,
     pub shown: bool,
     pub changed: Instant,
     pub page: Page,
@@ -64,6 +72,9 @@ impl State {
             crate::ui::theme_transition::Mode::Fade
         };
         Self {
+            choice: None,
+            preference_thumb_hover: None,
+            preference_drag: None,
             shown: false,
             changed: Instant::now(),
             page: Page::Main,
@@ -127,6 +138,9 @@ impl State {
     }
 
     pub fn close(&mut self) {
+        self.choice = None;
+        self.preference_thumb_hover = None;
+        self.preference_drag = None;
         self.popup = false;
         self.shown = false;
         self.changed = Instant::now();
@@ -137,6 +151,9 @@ impl State {
             return;
         }
         self.previous = Some(self.page);
+        self.choice = None;
+        self.preference_thumb_hover = None;
+        self.preference_drag = None;
         self.page = page;
         self.page_changed = Instant::now();
         self.backwards = backwards;
@@ -146,6 +163,10 @@ impl State {
     }
 
     pub fn back(&mut self) {
+        if let Some(choice) = self.choice.as_mut().filter(|choice| choice.visible()) {
+            choice.close();
+            return;
+        }
         if self.popup {
             self.popup = false;
             return;
@@ -161,6 +182,8 @@ impl State {
             Page::PortalGram => self.navigate(Page::Main, true),
             Page::Appearance => self.navigate(Page::PortalGram, true),
             Page::Folders => self.navigate(Page::Main, true),
+            Page::Notifications => self.navigate(Page::Main, true),
+            Page::Reactions => self.navigate(Page::Notifications, true),
         }
     }
 
@@ -367,11 +390,29 @@ impl Welcome {
             .unwrap_or_else(|| fallback.to_owned())
     }
 
-    fn custom_text(&self, ru: &str, en: &str) -> String {
+    pub(crate) fn custom_text(&self, ru: &str, en: &str) -> String {
         if self.settings_text("title", "Settings") == "Настройки" {
             ru.to_owned()
         } else {
             en.to_owned()
+        }
+    }
+
+    fn activate_settings_item(&mut self, id: &str) {
+        match id {
+            "profile" => {
+                self.settings.close();
+                self.open_my_profile();
+            }
+            "portalgram" => self.settings.navigate(Page::PortalGram, false),
+            "appearance" => self.settings.navigate(Page::Appearance, false),
+            "folders" => self.settings.navigate(Page::Folders, false),
+            "notifications" => self.settings.navigate(Page::Notifications, false),
+            "channel_link" | "chat_link" | "translation_link" | "docs_link" => {}
+            _ => {
+                self.settings.close();
+                self.login.command(&format!("settings:{id}"));
+            }
         }
     }
 
@@ -404,16 +445,7 @@ impl Welcome {
         row = row.child(div().text_size(px(13.)).line_height(px(20.)).child(text));
         row.on_click(cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
-            match id {
-                "portalgram" => view.settings.navigate(Page::PortalGram, false),
-                "appearance" => view.settings.navigate(Page::Appearance, false),
-                "folders" => view.settings.navigate(Page::Folders, false),
-                "channel_link" | "chat_link" | "translation_link" | "docs_link" => {}
-                _ => {
-                    view.settings.close();
-                    view.login.command(&format!("settings:{id}"));
-                }
-            }
+            view.activate_settings_item(id);
             cx.notify();
         }))
     }
@@ -421,6 +453,7 @@ impl Welcome {
     fn settings_page(&self, page: Page, cx: &mut Context<Self>) -> Div {
         let mut body = div().w_full().flex().flex_col();
         match page {
+            Page::Notifications | Page::Reactions => return self.notification_settings(page, cx),
             Page::Folders => {
                 body = self.folder_settings(cx);
             }
@@ -747,6 +780,16 @@ impl Welcome {
         let progress = (state.changed.elapsed().as_secs_f32() / 0.2).min(1.);
         let alpha = if state.shown { progress } else { 1. - progress };
         let slide = (state.page_changed.elapsed().as_secs_f32() / 0.24).min(1.);
+        if state.shown
+            && self
+                .login
+                .preferences
+                .iter()
+                .chain(self.login.reaction_preferences.iter())
+                .any(|row| row.changed.elapsed().as_secs_f32() < 0.18)
+        {
+            window.request_animation_frame();
+        }
         if progress < 1. || slide < 1. || state.shape_changed.elapsed().as_secs_f32() < 0.12 {
             window.request_animation_frame();
         }
@@ -757,6 +800,14 @@ impl Welcome {
             Page::PortalGram => self.custom_text("Настройки PortalGram", "PortalGram Settings"),
             Page::Appearance => self.custom_text("Оформление", "Appearance"),
             Page::Folders => self.settings_text("folders_title", "Folders"),
+            Page::Notifications => self.settings_text("notifications", "Notifications and Sounds"),
+            Page::Reactions => self
+                .login
+                .preferences
+                .iter()
+                .find(|row| row.id == "reactions")
+                .map(|row| row.title.clone())
+                .unwrap_or_else(|| "Reactions".into()),
         };
         let mut header = div().h(px(56.)).flex_shrink_0().flex().items_center();
         if state.page != Page::Main {
@@ -829,6 +880,8 @@ impl Welcome {
                             Page::PortalGram => "settings-portalgram-scroll",
                             Page::Appearance => "settings-appearance-scroll",
                             Page::Folders => "settings-folders-scroll",
+                            Page::Notifications => "settings-notifications-scroll",
+                            Page::Reactions => "settings-reactions-scroll",
                         })
                         .size_full()
                         .overflow_y_scroll()

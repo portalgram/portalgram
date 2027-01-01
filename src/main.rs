@@ -6,12 +6,15 @@ mod codec;
 mod context_menu;
 mod countries;
 mod folders;
+mod form;
 mod history;
 mod login;
 mod menu;
 mod platform;
+mod profile;
 mod qr;
 mod screens;
+mod search;
 mod settings;
 mod ui;
 use login::{Login, Page};
@@ -25,6 +28,18 @@ use std::sync::Arc;
 use welcome::{Cover, Metrics, pg_content_top, pg_cover};
 
 struct Welcome {
+    profile: profile::State,
+    search: search::State,
+    preferences_page: Option<&'static str>,
+    navigation: ui::history_navigation::Navigation,
+    media_players: std::cell::RefCell<
+        std::collections::BTreeMap<(u64, i64, bool), gpui::Entity<ui::player::PlayerView>>,
+    >,
+    media: ui::media::State,
+    artwork_views: std::cell::RefCell<
+        std::collections::BTreeMap<(u64, i64), gpui::Entity<ui::artwork::Artwork>>,
+    >,
+    form: form::State,
     context: context_menu::State,
     round_seek: Option<ui::round::Seek>,
     display_scale: f32,
@@ -65,7 +80,35 @@ impl Welcome {
                     .await;
                 if this
                     .update(cx, |view, cx| {
-                        if view.login.page == Page::Chats && view.login.selected_chat.is_some() {
+                        if view.theme.finished() {
+                            view.cancel_theme_transition();
+                            cx.notify();
+                        }
+                        view.media.synchronize(
+                            view.login.selected_chat,
+                            view.login.page == Page::Chats,
+                            cx,
+                        );
+                        if view.media.poll(cx) {
+                            cx.notify();
+                        }
+                        view.media_players
+                            .borrow_mut()
+                            .retain(|(peer, id, viewer), _| {
+                                Some(*peer) == view.login.selected_chat
+                                    && view.media_source((*peer, *id)).is_some()
+                                    && if *viewer {
+                                        view.media
+                                            .viewer
+                                            .as_ref()
+                                            .is_some_and(|shown| shown.key == (*peer, *id))
+                                    } else {
+                                        view.login.messages.iter().any(|message| message.id == *id)
+                                    }
+                            });
+                        if view.login.page == Page::Chats
+                            && (view.login.selected_chat.is_some() || view.login.search_focused)
+                        {
                             let lit = (view.caret_since.elapsed().as_millis() / 500) % 2 == 0;
                             if view.caret_lit != lit {
                                 view.caret_lit = lit;
@@ -78,17 +121,53 @@ impl Welcome {
                             if view.login.poll() {
                                 view.login.menu = false;
                             }
+                            if let Some((peer, id, false)) = view.login.history_position.take() {
+                                if view.login.selected_chat == Some(peer)
+                                    && view
+                                        .navigation
+                                        .pending
+                                        .is_some_and(|(target, _)| target == id)
+                                {
+                                    view.cancel_history_navigation();
+                                }
+                            }
+                            if view.navigation.pending.is_some_and(|(_, since)| {
+                                view.login
+                                    .notice
+                                    .as_ref()
+                                    .is_some_and(|(at, _)| *at >= since)
+                            }) {
+                                view.cancel_history_navigation();
+                            }
+                            for data in std::mem::take(&mut view.login.media_data) {
+                                view.media.worker.submit(data);
+                            }
+                            if revision != view.login.revision {
+                                let selected = view.login.selected_chat;
+                                view.artwork_views.borrow_mut().retain(|(peer, id), _| {
+                                    Some(*peer) == selected
+                                        && view
+                                            .login
+                                            .messages
+                                            .iter()
+                                            .any(|message| message.id == *id && message.artwork)
+                                });
+                            }
                             view.synchronize_sending();
                             if let Some(data) = view.login.context_data.take() {
                                 view.context.receive(&data);
                             }
-                            view.login
-                                .retired_images
-                                .extend(view.context.take_retired());
-                            for image in std::mem::take(&mut view.login.retired_images) {
-                                cx.drop_image(image, None);
+                            if let Some(data) = view.login.form_data.take() {
+                                view.form.receive(&data);
                             }
-                            if old_count != view.login.messages.len() && !view.login.loading_older {
+                            if view.login.native.is_none() || view.login.page != Page::Chats {
+                                view.form.reset();
+                                view.context.close();
+                            }
+                            if old_count != view.login.messages.len()
+                                && !view.login.loading_older
+                                && !view.navigating_history()
+                            {
                                 view.history_scroll.scroll_to_bottom();
                             }
                             if old_count != view.login.messages.len() {
@@ -97,6 +176,17 @@ impl Welcome {
                             if revision != view.login.revision {
                                 cx.notify();
                             }
+                        }
+                        let visible = (view.form.visible(), view.context.visible());
+                        view.login.retired_images.extend(view.form.take_retired());
+                        view.login
+                            .retired_images
+                            .extend(view.context.take_retired());
+                        for image in std::mem::take(&mut view.login.retired_images) {
+                            cx.drop_image(image, None);
+                        }
+                        if visible != (view.form.visible(), view.context.visible()) {
+                            cx.notify();
                         }
                     })
                     .is_err()
@@ -119,6 +209,14 @@ impl Welcome {
         let mut login = Login::new();
         login.resume();
         Self {
+            profile: profile::State::default(),
+            search: search::State::default(),
+            preferences_page: None,
+            navigation: ui::history_navigation::Navigation::default(),
+            media_players: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+            media: ui::media::State::default(),
+            artwork_views: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+            form: form::State::default(),
             context: context_menu::State::default(),
             round_seek: None,
             display_scale: 1.,
@@ -148,6 +246,15 @@ impl Welcome {
 
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.profile.tick();
+        self.sync_search();
+        self.profile.sync(self.login.user_profile.as_ref());
+        self.sync_profile_gifts();
+        self.sync_profile_playlist();
+        if self.login.page != Page::Chats {
+            self.search = search::State::default();
+            self.profile = profile::State::default();
+        }
         self.icons
             .set_palette(&self.login.palette, window.is_window_active());
         if window.is_window_active() && self.login.native_visible {
@@ -161,6 +268,10 @@ impl Render for Welcome {
         self.viewport_width = f32::from(window.viewport_size().width);
         self.viewport_height = f32::from(window.viewport_size().height);
         self.icons.set_scale(window.scale_factor());
+        if !window.is_window_active() {
+            self.context.close();
+            self.release_ripples();
+        }
         let field_height = self.compose_field_height(window);
         if field_height != self.previous_field_height {
             let distance = self.history_scroll.offset().y + self.history_scroll.max_offset().y;
@@ -225,18 +336,39 @@ impl Render for Welcome {
             }
         }
         self.animate_ripples(window);
+        self.animate_history_navigation(window);
         if self.sending_animating() {
             self.history_scroll.scroll_to_bottom();
             window.request_animation_frame();
         }
         self.settings.restore_icon(window.scale_factor());
+        let preferences_page = match (self.login.page == Page::Chats && self.settings.shown)
+            .then_some(self.settings.page)
+        {
+            Some(settings::Page::Notifications) => Some("preferences:notifications"),
+            Some(settings::Page::Reactions) => Some("preferences:reactions"),
+            _ => None,
+        };
+        if preferences_page != self.preferences_page {
+            self.login
+                .command(preferences_page.unwrap_or("preferences:close"));
+            self.preferences_page = preferences_page;
+        }
         if self.login.night_changed.elapsed().as_secs_f32() < 0.12 {
             window.request_animation_frame();
         }
         if self.login.menu_changed.elapsed().as_secs_f32() < 0.2 {
             window.request_animation_frame();
         }
-        if window.is_window_active() {
+        if window.is_window_active()
+            && !self.navigation.detached
+            && !self.profile.visible()
+            && !self.navigating_history()
+            && !self.settings.visible()
+            && self.media.viewer.is_none()
+            && f32::from(self.history_scroll.offset().y + self.history_scroll.max_offset().y).abs()
+                <= 1.
+        {
             if let Some((peer, id)) = self
                 .login
                 .selected_chat
@@ -263,51 +395,66 @@ impl Render for Welcome {
         }) {
             window.request_animation_frame();
         }
-        if self
-            .toast
-            .is_some_and(|start| start.elapsed().as_secs_f32() < 3.)
-        {
+        let toast = self
+            .login
+            .notice
+            .as_ref()
+            .map(|(start, text)| (*start, text.clone()))
+            .filter(|(start, _)| self.toast.is_none_or(|other| *start > other))
+            .or_else(|| self.toast.map(|start| (start, "In dev...".to_owned())))
+            .filter(|(start, _)| start.elapsed().as_secs_f32() < 3.);
+        if toast.is_some() {
             window.request_animation_frame();
         }
         let bounds = window.viewport_size();
         let width = f32::from(bounds.width) as i32;
         let height = f32::from(bounds.height) as i32 - caption::HEIGHT;
         let root = div()
+            .id("portalgram-root")
+            .font_family("Open Sans")
+            .text_size(px(13.))
+            .text_color(rgb(self.color(0xf5f5f5)))
+            .capture_any_mouse_up(cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left && view.release_ripples() {
+                    cx.notify();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
             .child(self.icons.bar(window, &self.login.palette))
             .child(self.content(width, height, window, cx));
+        let root = root.child(self.media_viewer(window, cx));
+        let root = root.child(self.user_profile_layer(window, cx));
         let root = root.child(self.confirmation(window, cx));
         let root = root.child(self.context_layer(window, cx));
+        let root = root.child(self.form_layer(window, cx));
+        let root = root.child(self.preference_choice(window, cx));
         let root = root.child(self.theme_overlay(window, cx));
-        root.when(
-            self.toast
-                .is_some_and(|start| start.elapsed().as_secs_f32() < 3.),
-            |root| {
-                let elapsed = self.toast.unwrap().elapsed().as_secs_f32();
-                root.child(
-                    div()
-                        .absolute()
-                        .top(px(f32::from(bounds.height) / 2. - 22.))
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .opacity((elapsed / 0.2).min(3. - elapsed).min(1.))
-                                .bg(gpui::rgba(0x000000bb))
-                                .rounded(px(8.))
-                                .px(px(19.))
-                                .py(px(13.))
-                                .font_family("Open Sans")
-                                .text_size(px(13.))
-                                .text_color(rgb(self.color(0xffffff)))
-                                .child("In dev..."),
-                        ),
-                )
-            },
-        )
+        root.when(toast.is_some(), |root| {
+            let (start, text) = toast.unwrap();
+            let elapsed = start.elapsed().as_secs_f32();
+            root.child(
+                div()
+                    .absolute()
+                    .top(px(f32::from(bounds.height) / 2. - 22.))
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .opacity((elapsed / 0.2).min(3. - elapsed).min(1.))
+                            .bg(gpui::rgba(0x000000bb))
+                            .rounded(px(8.))
+                            .px(px(19.))
+                            .py(px(13.))
+                            .font_family("Open Sans")
+                            .text_size(px(13.))
+                            .text_color(rgb(self.color(0xffffff)))
+                            .child(text.to_owned()),
+                    ),
+            )
+        })
     }
 }
 
@@ -332,7 +479,18 @@ impl Welcome {
                 if view.theme.blocks_input(view.login.palette_revision) {
                     return;
                 }
+                if view.preference_choice_key(&event.keystroke.key) {
+                    cx.notify();
+                    return;
+                }
                 let previous_compose = view.login.compose.len();
+                if view.form.visible() {
+                    if let Some(command) = view.form.key(&event.keystroke.key) {
+                        view.login.command(&command);
+                    }
+                    cx.notify();
+                    return;
+                }
                 if view.context.visible() {
                     if let Some(command) = view.context.key(&event.keystroke.key) {
                         view.login.command(&command);
@@ -340,16 +498,28 @@ impl Welcome {
                     cx.notify();
                     return;
                 }
+                if view.profile.visible() {
+                    view.user_profile_key(&event.keystroke.key);
+                    cx.notify();
+                    return;
+                }
+                if view.media.viewer.is_some()
+                    && !view
+                        .login
+                        .warning
+                        .as_ref()
+                        .is_some_and(|warning| warning.visible())
+                {
+                    view.media_key(&event.keystroke.key, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 view.caret_since = std::time::Instant::now();
                 view.caret_lit = true;
                 if view.login.warning.as_ref().is_some_and(|s| s.visible()) {
                     if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
-                        if let Some(state) = &mut view.login.warning {
-                            state.close();
-                        }
                         if event.keystroke.key == "enter" {
-                            view.change_theme(
-                                "menu:night_confirm",
+                            view.accept_confirmation(
                                 gpui::point(
                                     px(view.viewport_width / 2.),
                                     px(view.viewport_height / 2.),
@@ -357,7 +527,7 @@ impl Welcome {
                                 cx,
                             );
                         } else {
-                            view.cancel_theme_transition();
+                            view.cancel_confirmation();
                         }
                     }
                 } else if event.keystroke.key == "escape" && view.settings.visible() {
@@ -372,23 +542,12 @@ impl Welcome {
                         }
                     }
                 } else if !view.settings.visible() {
+                    if view.login.page == Page::Chats && view.dialog_search_key(event, cx) {
+                        cx.notify();
+                        return;
+                    }
                     if event.keystroke.key == "enter" && view.login.page == Page::Chats {
-                        if view.login.search_focused {
-                            let query = view.login.search.to_lowercase();
-                            if !query.trim().is_empty() {
-                                if let Some(chat) = view
-                                    .login
-                                    .chats
-                                    .iter()
-                                    .find(|chat| {
-                                        chat.id != 0 && chat.name.to_lowercase().contains(&query)
-                                    })
-                                    .cloned()
-                                {
-                                    view.login.open_chat(chat);
-                                }
-                            }
-                        } else if event.keystroke.modifiers.shift {
+                        if event.keystroke.modifiers.shift {
                             if view.login.can_send && view.login.compose.len() < 16384 {
                                 view.login.compose.push('\n');
                             }

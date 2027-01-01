@@ -1,5 +1,10 @@
 #pragma once
+#include "base/platform/base_platform_info.h"
 #include "intro/portal_login.h"
+#include "portal_preferences.h"
+#include "portal_user_profile.h"
+#include "portal_search.h"
+#include "portal_form.h"
 #include "main/main_session.h"
 #include "data/data_session.h"
 #include "data/data_folder.h"
@@ -18,12 +23,16 @@
 #include "data/data_media_types.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
+#include "data/data_photo.h"
+#include "data/data_photo_media.h"
 #include "media/clip/media_clip_reader.h"
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 #include "styles/style_menu_icons.h"
+#include "styles/style_media_player.h"
 #include "ui/controls/emoji_button.h"
 #include "ui/text/format_values.h"
+#include "ui/text/format_song_document_name.h"
 #include "data/data_audio_msg_id.h"
 #include "media/player/media_player_instance.h"
 #include "media/audio/media_audio.h"
@@ -33,6 +42,7 @@
 #include "history/view/history_view_element.h"
 #include "ui/empty_userpic.h"
 #include "lang/lang_keys.h"
+#include "portal_media.h"
 #include "data/data_user.h"
 #include "boxes/contacts_box.h"
 #include "boxes/filters/edit_filter_box.h"
@@ -50,6 +60,8 @@
 #include <map>
 #include <set>
 #include "ui/text/text.h"
+#include "ui/text/text_quote.h"
+#include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
 #include "ui/text/text_options.h"
 #include <QtGui/QRegion>
@@ -90,12 +102,38 @@
 #include "window/window_session_controller.h"
 #include "window/window_peer_menu.h"
 #include "boxes/delete_messages_box.h"
+#include "boxes/pin_messages_box.h"
+#include "history/view/media/history_view_save_document_action.h"
+#include "history/view/history_view_context_menu.h"
+#include "core/file_utilities.h"
+#include <QtCore/QFileInfo>
 #include <QtGui/QClipboard>
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/menu/menu_item_base.h"
+#include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "portal_artwork.h"
 
 namespace PortalBridge {
+inline bool hasArtwork(not_null<HistoryItem*> item) {
+    const auto media=item->media();
+    const auto document=media ? media->document() : nullptr;
+    if((document && document->sticker()) || dynamic_cast<Data::MediaDice*>(media)) return true;
+    if(media || !Core::App().settings().largeEmoji()) return false;
+    const auto &original=item->originalText();
+    if(!item->isOnlyEmojiAndSpaces() && !ranges::any_of(original.entities,[](const auto &entity) {return entity.type()==EntityType::CustomEmoji;})) return false;
+    const auto text=Ui::Text::String(st::messageTextStyle,original,Ui::ItemTextDefaultOptions());
+    return text.isIsolatedEmoji() || text.isOnlyCustomEmoji();
+}
+
+inline QByteArray menuIconImage(const style::icon *icon) {
+    if(!icon) return {};
+    auto image=QImage(QSize(icon->width(),icon->height())*style::DevicePixelRatio(),QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(style::DevicePixelRatio());image.fill(Qt::transparent);
+    {auto painter=QPainter(&image);icon->paint(painter,QPoint(),icon->width());}
+    auto png=QByteArray();auto buffer=QBuffer(&png);buffer.open(QIODevice::WriteOnly);image.save(&buffer,"PNG",1);
+    return png;
+}
 struct RoundPreview {
     std::shared_ptr<Data::DocumentMedia> media;
     Media::Clip::ReaderPointer reader;
@@ -122,7 +160,7 @@ inline bool outgoing(HistoryItem *item) {
     }
     return item->out() && !item->isPost() && !item->isGuestChatBotMessage();
 }
-inline void session(QWidget *widget, Window::SessionController *controller) {
+inline void session(QWidget *widget, Window::SessionController *controller, Dialogs::Widget *dialogs) {
     if (!enabled() || !qEnvironmentVariableIsSet("PORTALGRAM_CHAT_PREVIEW")) return;
 #ifdef Q_OS_WIN
     const auto downloads=QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
@@ -154,6 +192,8 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
     controller->session().api().requestDialogs();
     const auto currentFolder=std::make_shared<Data::Folder*>(nullptr);
     const auto selected=std::make_shared<PeerData*>(nullptr);
+    const auto playbackEpochs=std::make_shared<std::map<FullMsgId,quint64>>();
+    const auto mediaSources=std::make_shared<MediaSources>(widget);
     const auto illustration=std::make_shared<QPointer<Ui::RpWidget>>();
     const auto illustrationFrame=std::make_shared<QByteArray>();
     const auto illustrationAnimate=std::make_shared<Fn<void(anim::repeat)>>();
@@ -180,8 +220,22 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
     const auto historyLimit=std::make_shared<int>(60);
     const auto contextMenu=std::make_shared<base::unique_qptr<Ui::PopupMenu>>();
     const auto contextGeneration=std::make_shared<quint64>(0);
-    const auto contextLocal=std::make_shared<std::set<int>>();
+    const auto contextLocal=std::make_shared<std::set<Ui::Menu::ItemBase*>>();
+    const auto contextItems=std::make_shared<std::vector<QPointer<Ui::Menu::ItemBase>>>();
+    const auto contextAttention=std::make_shared<std::set<Ui::Menu::ItemBase*>>();
+    const auto contextGuard=std::make_shared<Fn<bool()>>();
+    const auto confirmSerial=std::make_shared<quint64>(0);
+    const auto confirmAction=std::make_shared<Fn<void()>>();
+    const auto preferences=std::make_shared<Preferences>(widget,controller);
+    const auto search=std::make_shared<Search>(widget,controller,dialogs);
+    const auto userProfile=std::make_shared<UserProfile>(widget,controller);
+    const auto forms=std::make_shared<FormAdapter>();
+    const auto artwork=std::make_shared<ArtworkAdapter>(controller);
+    artwork->start(widget);
     const auto messageIds=std::make_shared<std::vector<FullMsgId>>();
+    const auto historyAnchor=std::make_shared<Data::MessagePosition>(Data::MaxMessagePosition);
+    const auto historyAfter=std::make_shared<int>(0);
+    const auto historyGeneration=std::make_shared<quint64>(0);
     const auto sentIds=std::make_shared<std::map<FullMsgId,uint64>>();
     const auto sendingLife=std::make_shared<rpl::lifetime>();
     QObject::connect(widget,&QObject::destroyed,[sendingLife] {sendingLife->destroy();});
@@ -200,6 +254,8 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
     const auto backgroundPending=std::make_shared<bool>(false);
     const auto backgroundWasSolid=std::make_shared<bool>(false);
     listen(widget, "PG:SESSION", [=](const QByteArray &line) {
+        if(search->handle(line)) return;
+        if(userProfile->handle(line,*selected)) return;
         if(line=="portal") { widget->window()->setWindowOpacity(0.0);publish("PG:ACTION_OK");return; }
         if(line=="illustration:play") {
             if(*illustration && *illustrationAnimate) (*illustrationAnimate)(anim::repeat::once);
@@ -233,39 +289,83 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
             if((*selected)->isBroadcast()) MuteMenu::ToggleMuteForever(controller->session().data().history(*selected));
             publish("PG:ACTION_OK");return;
         }
-        if(line.startsWith("context_chat:") || line.startsWith("context_message:")) {
+        if(line.startsWith("context_chat:") || line.startsWith("context_message:") || line.startsWith("context_selected:") || line.startsWith("context_music:") || line.startsWith("context_search:")) {
+            const auto selectionMenu=line.startsWith("context_selected:");
             const auto messageMenu=line.startsWith("context_message:");
-            const auto parts=line.mid(messageMenu ? 16 : 13).split('|');
+            const auto musicMenu=line.startsWith("context_music:");
+            const auto searchMenu=line.startsWith("context_search:");
+            const auto parts=line.mid(selectionMenu ? 17 : messageMenu ? 16 : musicMenu ? 14 : searchMenu ? 15 : 13).split('|');
             if(parts.size()!=2) return;
             auto valid=false;const auto generation=parts[0].toULongLong(&valid);if(!valid) return;
-            const auto targetId=parts[1].toULongLong(&valid);if(!valid) return;
-            const auto peer=messageMenu ? *selected : controller->session().data().peerLoaded(DeserializePeerId(targetId));
-            if(!peer) return;
+            auto musicPeer=quint64();auto musicEpoch=quint64();auto musicDocument=DocumentId();
+            auto musicItem=(HistoryItem*)nullptr;
+            if(musicMenu) {
+                const auto target=parts[1].split(',');if(target.size()!=3) return;
+                musicPeer=target[0].toULongLong(&valid);if(!valid) return;
+                musicEpoch=target[1].toULongLong(&valid);if(!valid) return;
+                musicDocument=target[2].toULongLong(&valid);if(!valid) return;
+                musicItem=userProfile->musicItem(musicPeer,musicEpoch,musicDocument);if(!musicItem) return;
+            }
+            const auto targetId=(selectionMenu || musicMenu) ? 0 : parts[1].toULongLong(&valid);if(!selectionMenu && !musicMenu && !valid) return;
+            const auto peer=searchMenu ? nullptr : musicMenu ? musicItem->history()->peer.get() : (messageMenu || selectionMenu) ? *selected : controller->session().data().peerLoaded(DeserializePeerId(targetId));
+            if((!peer && !searchMenu) || (searchMenu && targetId!=search->epoch())) return;
             *contextGeneration=generation;
-            contextLocal->clear();
+            *contextGuard=nullptr;
+            if(searchMenu) *contextGuard=[=] {return search->epoch()==targetId;};
+            if(musicMenu) *contextGuard=[=] {return userProfile->musicItem(musicPeer,musicEpoch,musicDocument)!=nullptr;};
+            contextLocal->clear();contextItems->clear();contextAttention->clear();
             *contextMenu=base::make_unique_q<Ui::PopupMenu>(widget,st::popupMenuWithIcons);
             const auto add=Ui::Menu::CreateAddActionCallback(contextMenu->get());
             auto rows=QByteArray();
             auto localAction=false;
+            auto sourceIcons=std::map<Ui::Menu::ItemBase*,const style::icon*>();
             const auto callback=Ui::Menu::MenuCallback([&](Ui::Menu::MenuCallback::Args &&args) -> Ui::Menu::ItemBase* {
                 const auto icon=args.icon;
                 const auto attention=args.isAttention;
                 const auto item=add(std::move(args));
                 if(!item) return nullptr;
-                if(localAction) contextLocal->insert(item->index());
-                auto png=QByteArray();
-                if(icon) {
-                    auto image=QImage(QSize(icon->width(),icon->height())*style::DevicePixelRatio(),QImage::Format_ARGB32_Premultiplied);
-                    image.setDevicePixelRatio(style::DevicePixelRatio());image.fill(Qt::transparent);
-                    {auto painter=QPainter(&image);icon->paint(painter,QPoint(),icon->width());}
-                    auto buffer=QBuffer(&png);buffer.open(QIODevice::WriteOnly);image.save(&buffer,"PNG",1);
-                }
-                rows+=QByteArray::number(item->index())+'\t'+item->text().toUtf8().toHex()+'\t'+png.toHex()+'\t'
-                    +QByteArray::number(item->isSeparator())+'\t'+QByteArray::number(item->isEnabled())+'\t'
-                    +QByteArray::number(item->hasSubmenu())+'\t'+QByteArray::number(attention)+'\n';
+                if(localAction) contextLocal->insert(item);
+                if(attention) contextAttention->insert(item);
+                if(icon) sourceIcons[item]=icon;
                 return item;
             });
-            if(messageMenu) {
+            if(selectionMenu) {
+                const auto ids=parts[1].split(',');
+                if(ids.isEmpty() || ids.size()>100) return;
+                auto items=MessageIdsList();
+                auto texts=QStringList();
+                auto canCopy=true;auto canForward=true;auto canDelete=true;
+                const auto owner=&controller->session().data();
+                for(const auto &encoded : ids) {
+                    const auto id=encoded.toLongLong(&valid);if(!valid || id<=0) return;
+                    const auto fullId=FullMsgId(peer->id,MsgId(id));
+                    if(!ranges::contains(*messageIds,fullId) || ranges::contains(items,fullId)) return;
+                    const auto item=owner->message(fullId);if(!item || !item->isRegular()) return;
+                    items.push_back(fullId);texts.push_back(item->originalText().text);
+                    canCopy=canCopy && !item->forbidsForward();
+                    canForward=canForward && item->allowsForward();
+                    canDelete=canDelete && item->canDelete() && !item->isUploading();
+                }
+                if(canCopy) {
+                    localAction=true;
+                    callback(tr::lng_context_copy_text(tr::now),crl::guard(widget,[=] {
+                        for(const auto id : items) {const auto item=owner->message(id);if(!item || item->forbidsForward()) return;}
+                        QGuiApplication::clipboard()->setText(texts.join(u"\n\n"_q));
+                    }),&st::menuIconCopy);
+                    localAction=false;
+                }
+                if(canForward) callback(tr::lng_context_forward_selected(tr::now),crl::guard(widget,[=] {
+                    for(const auto id : items) {const auto item=owner->message(id);if(!item || !item->allowsForward()) return;}
+                    Window::ShowForwardMessagesBox(controller,MessageIdsList(items));
+                }),&st::menuIconForward);
+                localAction=true;
+                if(canDelete) callback(tr::lng_context_delete_selected(tr::now),crl::guard(widget,[=] {
+                    for(const auto id : items) {const auto item=owner->message(id);if(!item || !item->canDelete() || item->isUploading()) return;}
+                    const auto box=controller->show(Box<DeleteMessagesBox>(&controller->session(),MessageIdsList(items)));
+                    if(box) forms->attach(box.get());
+                }),&st::menuIconDelete);
+                localAction=false;
+            } else if(messageMenu) {
                 auto item=static_cast<HistoryItem*>(nullptr);
                 for(const auto id : *messageIds) {
                     if(uint64(id.msg.bare)==targetId) {item=controller->session().data().message(id);break;}
@@ -273,11 +373,79 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
                 if(!item || item->isService()) return;
                 const auto itemId=item->fullId();
                 const auto owner=&controller->session().data();
+                if(item->isRegular() && Data::CanSendTexts(peer)) {
+                    localAction=true;
+                    callback(tr::lng_context_reply_msg(tr::now),crl::guard(widget,[=] {
+                        if(const auto current=owner->message(itemId);current && current->isRegular() && Data::CanSendTexts(current->history()->peer)) {
+                            const auto sender=current->displayFrom();
+                            publish("PG:COMPOSE_REPLY:"+QByteArray::number(SerializePeerId(current->history()->peer->id))+'|'+QByteArray::number(current->id.bare)+'|'
+                                +(sender ? sender->name().toUtf8().toHex() : QByteArray())+'|'+current->notificationText().text.toUtf8().toHex());
+                        }
+                    }),&st::menuIconReply);
+                    localAction=false;
+                }
                 if(item->canPin()) {
                     const auto pinned=item->isPinned();
+                    localAction=true;
                     callback(pinned ? tr::lng_context_unpin_msg(tr::now) : tr::lng_context_pin_msg(tr::now),crl::guard(widget,[=] {
-                        if(const auto current=owner->message(itemId);current && current->canPin()) Window::ToggleMessagePinned(controller,itemId,!pinned);
+                        if(const auto current=owner->message(itemId);current && current->canPin()) {
+                            if(!pinned) {const auto box=controller->show(Box(PinMessageBox,current));if(box) forms->attach(box.get());return;}
+                            const auto token=++*confirmSerial;
+                            *confirmAction=crl::guard(widget,[=] {
+                                const auto target=owner->message(itemId);
+                                if(!target || !target->canPin() || !target->isPinned()) return;
+                                const auto session=&controller->session();
+                                session->api().request(MTPmessages_UpdatePinnedMessage(MTP_flags(MTPmessages_UpdatePinnedMessage::Flag::f_unpin),target->history()->peer->input(),MTP_int(target->id)))
+                                    .done([=](const MTPUpdates &updates) {session->api().applyUpdates(updates);}).send();
+                            });
+                            const auto model=tr::lng_pinned_unpin_sure(tr::now).toUtf8().toHex()+'\t'+tr::lng_pinned_unpin(tr::now).toUtf8().toHex()+'\t'+tr::lng_cancel(tr::now).toUtf8().toHex();
+                            publish("PG:CONFIRM:"+QByteArray::number(token)+'|'+model.toHex());
+                        }
                     }),pinned ? &st::menuIconUnpin : &st::menuIconPin);
+                    localAction=false;
+                }
+                const auto media=item->media();
+                const auto document=media ? media->document() : nullptr;
+                const auto photo=media ? media->photo() : nullptr;
+                if(photo && !item->forbidsForward() && !HistoryView::ItemHasTtl(item)) {
+                    localAction=true;
+                    callback(tr::lng_context_save_image(tr::now),crl::guard(widget,[=] {
+                        const auto current=owner->message(itemId);
+                        const auto view=photo->activeMediaView();
+                        if(!current || current->forbidsForward() || HistoryView::ItemHasTtl(current) || !view || !view->loaded()) return;
+                        FileDialog::GetWritePath(Core::App().getFileDialogParent(),tr::lng_save_photo(tr::now),u"JPEG Image (*.jpg);;"_q+FileDialog::AllFilesFilter(),filedialogDefaultName(u"photo"_q,u".jpg"_q),crl::guard(&photo->session(),[=](const QString &path) {
+                            const auto current=owner->message(itemId);
+                            if(current && !current->forbidsForward() && !HistoryView::ItemHasTtl(current) && !path.isEmpty()) view->saveToFile(path);
+                        }));
+                    }),&st::menuIconSaveImage);
+                    callback(tr::lng_context_copy_image(tr::now),crl::guard(widget,[=] {
+                        const auto current=owner->message(itemId);
+                        const auto view=photo->activeMediaView();
+                        if(current && !current->forbidsForward() && !HistoryView::ItemHasTtl(current) && view && view->loaded()) view->setToClipboard();
+                    }),&st::menuIconCopy);
+                    localAction=false;
+                }
+                if(document && !item->forbidsForward() && !HistoryView::ItemHasTtl(item)) {
+                    const auto path=document->filepath(true);
+                    if(!path.isEmpty() && QFileInfo(path).isFile()) {
+                        localAction=true;
+                        callback(tr::lng_context_show_in_folder(tr::now),crl::guard(widget,[=] {
+                            const auto current=owner->message(itemId);
+                            if(current && !current->forbidsForward() && !HistoryView::ItemHasTtl(current) && QFileInfo(path).isFile()) File::ShowInFolder(path);
+                        }),&st::menuIconShowInFolder);
+                        localAction=false;
+                    }
+                    localAction=true;
+                    HistoryView::AddSaveDocumentAction(callback,item,document,controller);
+                    localAction=false;
+                    if((document->isAudioFile() || !document->filename().isEmpty()) && !document->isVoiceMessage() && !document->isVideoMessage() && !document->isVideoFile() && !document->isAnimation() && !document->sticker()) {
+                        localAction=true;
+                        callback(tr::lng_context_copy_filename(tr::now),crl::guard(widget,[=] {
+                            const auto current=owner->message(itemId);
+                            if(current && !current->forbidsForward() && !HistoryView::ItemHasTtl(current)) QGuiApplication::clipboard()->setText(document->isAudioFile() ? Ui::Text::FormatSongNameFor(document).string() : document->filename());
+                        }),&st::menuIconCopy);
+                        localAction=false;
+                    }
                 }
                 if(!item->originalText().text.isEmpty() && !item->forbidsForward()) {
                     localAction=true;
@@ -292,10 +460,57 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
                     }),&st::menuIconForward);
                 }
                 if(item->canDelete() && !item->isUploading()) {
+                    localAction=true;
                     callback(tr::lng_context_delete_msg(tr::now),crl::guard(widget,[=] {
-                        if(const auto current=owner->message(itemId);current && current->canDelete()) controller->show(Box<DeleteMessagesBox>(current));
+                        if(const auto current=owner->message(itemId);current && current->canDelete()) {const auto box=controller->show(Box<DeleteMessagesBox>(current));if(box) forms->attach(box.get());}
+                    }),&st::menuIconDelete);
+                    localAction=false;
+                }
+                if(item->isRegular()) {
+                    localAction=true;
+                    callback(tr::lng_context_select_msg(tr::now),crl::guard(widget,[=] {
+                        if(owner->message(itemId)) publish("PG:SELECT:"+QByteArray::number(itemId.msg.bare));
+                    }),&st::menuIconSelect);
+                    localAction=false;
+                }
+            } else if(searchMenu) {
+                localAction=true;
+                callback(tr::lng_search_filter_from_archive(tr::now),[=] {publish("PG:SEARCH_OPTION:"+QByteArray::number(targetId)+"|-1");},search->archive() ? &st::mediaPlayerMenuCheck : nullptr);
+                for(auto filter=0;filter!=4;++filter) {
+                    const auto label=filter==0 ? tr::lng_search_filter_all(tr::now) : filter==1 ? tr::lng_search_filter_private(tr::now) : filter==2 ? tr::lng_search_filter_group(tr::now) : tr::lng_search_filter_channel(tr::now);
+                    callback(label,[=] {publish("PG:SEARCH_OPTION:"+QByteArray::number(targetId)+'|'+QByteArray::number(filter));},filter==search->filter() ? &st::mediaPlayerMenuCheck : nullptr);
+                }
+                localAction=false;
+            } else if(musicMenu) {
+                const auto current=[=] {return userProfile->musicItem(musicPeer,musicEpoch,musicDocument);};
+                const auto document=musicItem->media()->document();
+                if(document->loading()) {
+                    localAction=true;
+                    callback(tr::lng_context_cancel_download(tr::now),crl::guard(widget,[=] {if(current()) document->cancel();}),&st::menuIconCancel);
+                } else {
+                    const auto path=document->filepath(true);
+                    if(!path.isEmpty() && QFileInfo(path).isFile()) {
+                        localAction=true;
+                        callback((Platform::IsMac() ? tr::lng_context_show_in_finder : tr::lng_context_show_in_folder)(tr::now),crl::guard(widget,[=] {
+                            if(current() && QFileInfo(path).isFile()) File::ShowInFolder(path);
+                        }),&st::menuIconShowInFolder);
+                    }
+                    localAction=true;
+                    HistoryView::AddSaveDocumentAction(callback,musicItem,document,controller);
+                }
+                localAction=false;
+                callback(tr::lng_context_forward_msg(tr::now),crl::guard(widget,[=] {
+                    if(const auto item=current()) Window::ShowForwardMessagesBox(controller,MessageIdsList{item->fullId()});
+                }),&st::menuIconForward);
+                if(peer->isSelf()) {
+                    localAction=true;
+                    callback(tr::lng_context_delete_msg(tr::now),crl::guard(widget,[=] {
+                        if(const auto item=current();item && item->isSavedMusicItem() && item->history()->peer->isSelf()) {
+                            const auto box=controller->show(Box<DeleteMessagesBox>(item));if(box) forms->attach(box.get());
+                        }
                     }),&st::menuIconDelete);
                 }
+                localAction=false;
             } else {
                 Window::FillDialogsEntryMenu(controller,Dialogs::EntryState {
                     .key=controller->session().data().history(peer),
@@ -303,18 +518,102 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
                     .filterId=*currentFilter,
                 },callback);
             }
+            rows.clear();
+            auto collect=std::function<void(Ui::PopupMenu*,int,int)>();
+            collect=[&](Ui::PopupMenu *menu,int parent,int depth) {
+                if(depth>4) return;
+                for(const auto &owned : menu->items()) {
+                    if(contextItems->size()>=200) return;
+                    const auto item=owned.get();
+                    const auto token=int(contextItems->size());
+                    contextItems->push_back(item);
+                    if(parent>=0 && contextLocal->contains((*contextItems)[parent].data())) contextLocal->insert(item);
+                    const auto action=dynamic_cast<Ui::Menu::Action*>(item);
+                    const auto &itemStyle=action ? action->st() : menu->st().menu;
+                    const auto icon=action ? action->portalIcon() : sourceIcons.contains(item) ? sourceIcons[item] : nullptr;
+                    const auto over=action && action->portalIconOver() ? action->portalIconOver() : icon;
+                    const auto png=menuIconImage(icon);
+                    const auto hoverPng=(over!=icon) ? menuIconImage(over) : QByteArray();
+                    rows+=QByteArray::number(token)+'\t'+item->text().toUtf8().toHex()+'\t'+png.toHex()+'\t'
+                        +QByteArray::number(item->isSeparator())+'\t'+QByteArray::number(item->isEnabled())+'\t'
+                        +QByteArray::number(item->hasSubmenu())+'\t'+QByteArray::number(contextAttention->contains(item))+'\t'+QByteArray::number(parent)+'\t'+QByteArray::number(item->height())+'\t'
+                        +QByteArray::number(item->width())+'\t'+QByteArray::number(itemStyle.itemPadding.left())+'\t'+QByteArray::number(itemStyle.itemPadding.top())+'\t'
+                        +QByteArray::number(itemStyle.itemIconPosition.x())+'\t'+QByteArray::number(itemStyle.itemIconPosition.y())+'\t'
+                        +QByteArray::number(itemStyle.itemStyle.font->f.pixelSize())+'\t'+QByteArray::number(itemStyle.itemStyle.font->height)+'\t'+QByteArray::number(itemStyle.itemRightSkip)+'\t'
+                        +QByteArray::number(itemStyle.itemFg->c.rgb()&0xffffff,16)+'\t'+QByteArray::number(itemStyle.itemFgOver->c.rgb()&0xffffff,16)+'\t'
+                        +QByteArray::number(itemStyle.itemFgDisabled->c.rgb()&0xffffff,16)+'\t'+QByteArray::number(itemStyle.itemBg->c.rgb()&0xffffff,16)+'\t'+QByteArray::number(itemStyle.itemBgOver->c.rgb()&0xffffff,16)+'\t'
+                        +QByteArray::number(icon ? icon->width() : 0)+'\t'+QByteArray::number(icon ? icon->height() : 0)+'\t'+QByteArray::number(itemStyle.arrow.width())+'\t'+QByteArray::number(itemStyle.arrow.height())+'\t'
+                        +QByteArray::number(menu->st().scrollPadding.top()+menu->st().menu.skip)+'\t'+QByteArray::number(menu->st().scrollPadding.bottom()+menu->st().menu.skip)+'\t'+hoverPng.toHex()+'\n';
+                    if(item->hasSubmenu()) collect(menu->ensureSubmenu(item,st::popupMenuWithIcons).get(),token,depth+1);
+                }
+            };
+            collect(contextMenu->get(),-1,0);
             publish("PG:CONTEXT:"+QByteArray::number(generation)+'|'+rows.toHex());
+            return;
+        }
+        if((line.startsWith("media_save:") || line.startsWith("media_forward:")) && *selected) {
+            const auto save=line.startsWith("media_save:");
+            auto valid=false;const auto id=line.mid(save ? 11 : 14).toLongLong(&valid);if(!valid) return;
+            const auto fullId=FullMsgId((*selected)->id,MsgId(id));
+            if(!ranges::contains(*messageIds,fullId)) return;
+            const auto owner=&controller->session().data();
+            const auto item=owner->message(fullId);
+            if(!item || item->forbidsForward() || HistoryView::ItemHasTtl(item)) return;
+            if(!save) {
+                if(item->allowsForward()) Window::ShowForwardMessagesBox(controller,MessageIdsList{fullId});
+                return;
+            }
+            const auto media=item->media();const auto photo=media ? media->photo() : nullptr;
+            const auto document=media ? media->document() : nullptr;
+            if(photo) {
+                const auto view=photo->activeMediaView();if(!view || !view->loaded()) return;
+                FileDialog::GetWritePath(Core::App().getFileDialogParent(),tr::lng_save_photo(tr::now),u"JPEG Image (*.jpg);;"_q+FileDialog::AllFilesFilter(),filedialogDefaultName(u"photo"_q,u".jpg"_q),crl::guard(widget,[=](const QString &path) {
+                    const auto current=owner->message(fullId);
+                    if(current && !current->forbidsForward() && !HistoryView::ItemHasTtl(current) && !path.isEmpty()) view->saveToFile(path);
+                }));
+            } else if(document) {
+                DocumentSaveClickHandler::Save(Data::FileOrigin(fullId),document,DocumentSaveClickHandler::Mode::ToNewFile);
+            }
+            return;
+        }
+        if(line.startsWith("media:") && *selected) {
+            const auto parts=line.mid(6).split('|');if(parts.size()!=2) return;
+            auto valid=false;const auto id=parts[0].toLongLong(&valid);if(!valid) return;
+            const auto fullId=FullMsgId((*selected)->id,MsgId(id));
+            if(!ranges::contains(*messageIds,fullId)) return;
+            mediaSources->request(controller->session().data().message(fullId),parts[1]=="1");
+            return;
+        }
+        if(line.startsWith("artwork:") && *selected) {
+            const auto parts=line.mid(8).split('|');if(parts.size()!=2) return;
+            auto valid=false;const auto id=parts[0].toLongLong(&valid);if(!valid) return;
+            const auto width=parts[1].toInt(&valid);if(!valid || width<64 || width>512) return;
+            const auto fullId=FullMsgId((*selected)->id,MsgId(id));
+            if(!ranges::contains(*messageIds,fullId)) return;
+            const auto item=controller->session().data().message(fullId);if(!item) return;
+            const auto media=item->media();const auto document=media ? media->document() : nullptr;
+            if(hasArtwork(item)) artwork->request(item,width,outgoing(item));
+            return;
+        }
+        if(line.startsWith("form:")) {forms->command(line);return;}
+        if(line.startsWith("context_confirm:") || line.startsWith("context_cancel:")) {
+            const auto accepted=line.startsWith("context_confirm:");
+            auto valid=false;const auto token=line.mid(accepted ? 16 : 15).toULongLong(&valid);
+            if(!valid || token!=*confirmSerial || !*confirmAction) return;
+            auto action=std::exchange(*confirmAction,nullptr);
+            if(accepted) action();
             return;
         }
         if(line.startsWith("context_action:")) {
             const auto parts=line.mid(15).split('|');if(parts.size()!=2 || !*contextMenu) return;
+            if(*contextGuard && !(*contextGuard)()) return;
             auto valid=false;const auto generation=parts[0].toULongLong(&valid);if(!valid || generation!=*contextGeneration) return;
-            const auto index=parts[1].toInt(&valid);if(!valid || index<0 || index>=int((*contextMenu)->items().size())) return;
-            const auto item=(*contextMenu)->items()[index].get();
+            const auto index=parts[1].toInt(&valid);if(!valid || index<0 || index>=int(contextItems->size())) return;
+            const auto item=(*contextItems)[index].data();
+            if(!item) return;
             if(item->isSeparator() || !item->isEnabled()) return;
-            if(!contextLocal->contains(index)) restore(widget);
-            if(item->hasSubmenu()) (*contextMenu)->ensureSubmenu(item,st::popupMenuWithIcons)->popup(QCursor::pos());
-            else item->trigger();
+            if(!contextLocal->contains(item)) restore(widget);
+            if(!item->hasSubmenu()) item->trigger();
             publish("PG:ACTION_OK");return;
         }
         if(line.startsWith("round_seek:") && *selected) {
@@ -328,9 +627,9 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
             const auto current=player->current(AudioMsgId::Type::Voice).contextId();
             const auto item=controller->session().data().message(current);
             if(!item || item->history()->peer!=*selected || item->id.bare!=id || !player->roundVideoStreamed(item)) return;
-            if(parts[1]=="start") player->startSeeking(AudioMsgId::Type::Voice);
+            if(parts[1]=="start") {++(*playbackEpochs)[item->fullId()];player->startSeeking(AudioMsgId::Type::Voice);}
             else if(parts[1]=="update") player->updateSeeking(AudioMsgId::Type::Voice,progress);
-            else if(parts[1]=="finish") player->finishSeeking(AudioMsgId::Type::Voice,progress);
+            else if(parts[1]=="finish") {++(*playbackEpochs)[item->fullId()];player->finishSeeking(AudioMsgId::Type::Voice,progress);}
             return;
         }
         if(line.startsWith("filter_edit:")) {
@@ -406,6 +705,22 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
             }
             return;
         }
+        if(line.startsWith("document:") && *selected) {
+            const auto parts=line.mid(9).split('|');if(parts.size()!=2) return;
+            auto valid=false;const auto id=parts[0].toLongLong(&valid);if(!valid) return;
+            const auto fullId=FullMsgId((*selected)->id,MsgId(id));
+            if(!ranges::contains(*messageIds,fullId)) return;
+            const auto item=controller->session().data().message(fullId);
+            const auto media=item ? item->media() : nullptr;const auto document=media ? media->document() : nullptr;
+            if(!document || HistoryView::ItemHasTtl(item)) return;
+            if(parts[1]=="cancel") document->cancel();
+            else if(parts[1]=="download" && !item->forbidsForward()) DocumentSaveClickHandler::Save(Data::FileOrigin(fullId),document);
+            else if(parts[1]=="open") controller->openDocument(document,false,{.id=fullId});
+            return;
+        }
+        if(line=="media_pause_legacy") {
+            const auto player=Media::Player::instance();player->pause(AudioMsgId::Type::Voice);player->pause(AudioMsgId::Type::Song);return;
+        }
         if (line.startsWith("play:")) {
             auto ok=false;
             const auto target=line.mid(5).toLongLong(&ok);
@@ -415,6 +730,7 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
                 const auto media=item ? item->media() : nullptr;
                 const auto document=media ? media->document() : nullptr;
                 if (item && item->id.bare==target && document && (document->isVoiceMessage() || document->isVideoMessage())) {
+                    ++(*playbackEpochs)[item->fullId()];
                     Media::Player::instance()->playPause(AudioMsgId(document,item->fullId()));
                     publish("PG:ACTION_OK");
                     return;
@@ -428,10 +744,17 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
         }
         if(line.startsWith("send2:") && *selected) {
             const auto parts=line.mid(6).split('|');
-            if(parts.size()!=2) return;
+            if(parts.size()!=2 && parts.size()!=3) return;
             auto valid=false;const auto nonce=parts[0].toULongLong(&valid);if(!valid) return;
             if(!Data::CanSendTexts(*selected)) {publish("PG:SEND_REJECTED:"+QByteArray::number(nonce)+"|1");return;}
             auto message=Api::MessageToSend(Api::SendAction(controller->session().data().history(*selected)));
+            if(parts.size()==3) {
+                const auto replyId=parts[2].toLongLong(&valid);
+                const auto reply=valid && replyId>0 ? controller->session().data().message(FullMsgId((*selected)->id,MsgId(replyId))) : nullptr;
+                if(!reply || !reply->isRegular()) {publish("PG:SEND_REJECTED:"+QByteArray::number(nonce)+"|1");return;}
+                message.action.replyTo.messageId=reply->fullId();
+                message.action.replyTo.topicRootId=reply->topicRootId();
+            }
             message.textWithTags.text=QString::fromUtf8(QByteArray::fromHex(parts[1]));
             if(message.textWithTags.text.trimmed().isEmpty()) return;
             const auto session=&controller->session();const auto peer=(*selected)->id;
@@ -482,6 +805,12 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
             else if(action=="profile") controller->showSection(Info::Stories::MakeMyProfile(controller->session().user()));
             return;
         }
+        if(preferences->handle(line,[=](QString text,Fn<void()> action) {
+            *confirmAction=crl::guard(widget,std::move(action));
+            const auto token=++*confirmSerial;
+            const auto model=text.toUtf8().toHex()+'\t'+tr::lng_box_ok(tr::now).toUtf8().toHex()+'\t'+tr::lng_cancel(tr::now).toUtf8().toHex();
+            publish("PG:CONFIRM:"+QByteArray::number(token)+'|'+model.toHex());
+        })) return;
         if(line.startsWith("settings:")) {
             const auto action=line.mid(9);
             restore(widget);
@@ -514,10 +843,37 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
             controller->showSettings();
             return;
         }
+        if(line.startsWith("history:around:") && *selected) {
+            auto valid=false;const auto id=MsgId(line.mid(15).toLongLong(&valid));if(!valid || id.bare<=0) return;
+            const auto peer=*selected;
+            auto permitted=search->permits(SerializePeerId(peer->id),id.bare);
+            for(const auto fullId : *messageIds) {
+                const auto item=controller->session().data().message(fullId);
+                const auto reply=item ? item->Get<HistoryMessageReply>() : nullptr;
+                if(fullId.msg==id || (reply && reply->messageId()==id)) {permitted=true;break;}
+            }
+            if(!permitted) return;
+            const auto generation=++*historyGeneration;
+            const auto ready=crl::guard(widget,[=] {
+                if(*selected!=peer || generation!=*historyGeneration) return;
+                const auto item=controller->session().data().message(FullMsgId(peer->id,id));
+                if(!item) {publish("PG:HISTORY_POSITION:"+QByteArray::number(SerializePeerId(peer->id))+'|'+QByteArray::number(id.bare)+"|0");publish("PG:NOTICE:"+tr::lng_deleted_message(tr::now).toUtf8().toHex());return;}
+                *historyAnchor=item->position();*historyAfter=30;*historyLimit=30;
+                historyLife->destroy();
+                Data::HistoryMessagesViewer(controller->session().data().history(peer),*historyAnchor,*historyLimit,*historyAfter)
+                | rpl::on_next([=](const Data::MessagesSlice &slice) {
+                    *messageIds=slice.ids;if(*flushHistory) (*flushHistory)();
+                    if(ranges::contains(slice.ids,FullMsgId(peer->id,id))) publish("PG:HISTORY_POSITION:"+QByteArray::number(SerializePeerId(peer->id))+'|'+QByteArray::number(id.bare)+"|1");
+                },*historyLife);
+            });
+            if(controller->session().data().message(FullMsgId(peer->id,id))) ready();
+            else controller->session().api().requestMessageData(peer,id,ready);
+            return;
+        }
         if(line=="history:older" && *selected) {
             *historyLimit=std::min(*historyLimit+60,1200);
             historyLife->destroy();
-            Data::HistoryMessagesViewer(controller->session().data().history(*selected),Data::MaxMessagePosition,*historyLimit,0)
+            Data::HistoryMessagesViewer(controller->session().data().history(*selected),*historyAnchor,*historyLimit,*historyAfter)
             | rpl::on_next([=](const Data::MessagesSlice &slice) {
                 *messageIds=slice.ids;
                 if(*flushHistory) (*flushHistory)();
@@ -532,7 +888,11 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
         if(!peer) return;
         if(*selected) controller->session().sendProgressManager().cancelTyping(controller->session().data().history(*selected));
         rounds->clear();
+        artwork->clear();
+        mediaSources->clear();
         *selected=peer;
+        ++*historyGeneration;
+        *historyAnchor=Data::MaxMessagePosition;*historyAfter=0;
         historyLife->destroy();
         *historyLimit=60;
         messageIds->clear();
@@ -668,6 +1028,49 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
                         roundPlaying=Media::Player::instance()->isPlaying(AudioMsgId::Type::Voice);
                     }
                     messages += '\t'+QByteArray::number(roundProgress,'f',6)+'\t'+QByteArray::number(roundPlaying ? 1 : 0);
+                    const auto reply=item->Get<HistoryMessageReply>();
+                    if(reply && reply->messageId()) {
+                        const auto target=reply->resolvedMessage.get();
+                        const auto source=target ? target->displayFrom() : nullptr;
+                        auto context=Ui::ChatPaintContext{.st=controller->chatStyle()};
+                        context.outbg=outgoing(item);
+                        const auto style=context.messageStyle();
+                        const auto cache=(!context.outbg && source)
+                            ? controller->chatStyle()->coloredReplyCache(false,source->colorIndex()).get()
+                            : style->replyCache[0].get();
+                        const auto rgba=[](QColor color) {return (quint32(color.red())<<24)|(quint32(color.green())<<16)|(quint32(color.blue())<<8)|color.alpha();};
+                        const auto name=source ? source->name() : tr::lng_profile_loading(tr::now);
+                        const auto preview=target ? target->notificationText().text : tr::lng_deleted_message(tr::now);
+                        messages+='\t'+QByteArray::number(reply->messageId().bare)+'\t'+name.toUtf8().toHex()+'\t'+preview.toUtf8().toHex()
+                            +'\t'+QByteArray::number(cache->icon.rgb()&0xffffff,16)+'\t'+QByteArray::number(rgba(cache->bg),16)
+                            +'\t'+QByteArray::number(st::historyReplyTop+st::historyReplyPadding.top()+st::msgServiceNameFont->height+st::normalFont->height+st::historyReplyPadding.bottom()+st::historyReplyBottom);
+                    } else messages+="\t0";
+                    const auto animatedArtwork=hasArtwork(item);
+                    messages+='\t'+QByteArray::number(animatedArtwork ? 1 : 0);
+                    const auto photo=media ? media->photo() : nullptr;
+                    const auto video=document && (document->isVideoFile() || document->isAnimation()) && !document->isVideoMessage() && !document->sticker();
+                    const auto viewable=(photo || video) && !item->isService() && !item->isTtlCoveredMedia() && !HistoryView::ItemHasTtl(item);
+                    messages+='\t'+QByteArray::number(viewable ? (photo ? 1 : document->isAnimation() ? 3 : 2) : 0);
+                    if(viewable) {
+                        const auto size=photo ? QSize(photo->width(),photo->height()) : document->dimensions;
+                        messages+='\t'+QByteArray::number(size.width())+'\t'+QByteArray::number(size.height())
+                            +'\t'+QByteArray::number(item->groupId().raw())+'\t'+QByteArray::number(video ? document->duration() : 0)
+                            +'\t'+item->originalText().text.toUtf8().toHex();
+                    }
+                    const auto file=document && !video && !document->sticker() && !document->isVoiceMessage() && !document->isVideoMessage() && !item->isService() && !HistoryView::ItemHasTtl(item);
+                    messages+='\t'+QByteArray::number(file ? 1 : 0);
+                    if(file) {
+                        const auto loaded=document->loadedInMediaCache() || !document->filepath(true).isEmpty();
+                        const auto loading=document->loading();
+                        const auto status=loading ? Ui::FormatDownloadText(document->loadOffset(),document->size) : Ui::FormatSizeText(document->size);
+                        messages+='\t'+document->filename().toUtf8().toHex()+'\t'+document->mimeString().toUtf8().toHex()
+                            +'\t'+QByteArray::number(document->size)+'\t'+QByteArray::number(document->loadOffset())
+                            +'\t'+QByteArray::number(loaded ? 1 : 0)+'\t'+QByteArray::number(loading ? 1 : 0)
+                            +'\t'+QByteArray::number(document->hasThumbnail() && !document->isSong() ? 1 : 0)+'\t'+QByteArray::number(document->isImage() ? 1 : 0)
+                            +'\t'+status.toUtf8().toHex()+'\t'+item->originalText().text.toUtf8().toHex();
+                    }
+                    const auto epoch=playbackEpochs->find(item->fullId());
+                    messages+='\t'+QByteArray::number(epoch==playbackEpochs->end() ? 0 : epoch->second);
                     messages += '\n';
             }
             if (messages != *previousHistory) {
@@ -677,6 +1080,7 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
         }
     };
     *flushUi=[=] {
+        userProfile->status(*selected);
         QByteArray menu;
         const auto entry=[&](const char *id,const QString &text) {menu+=QByteArray(id)+'\t'+text.toUtf8().toHex()+'\n';};
         entry("profile",tr::lng_menu_my_profile(tr::now));
@@ -722,6 +1126,8 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
         color(0x6ab3f3,st::windowActiveTextFg->c);
         color(0x72879b,st::dialogsMenuIconFg->c);
         color(0x6c7883,st::menuIconFg->c);
+        color(0x5288c1,st::windowBgActive->c);
+        color(0x6c7884,st::checkboxFg->c);
         color(0xe85a5a,st::attentionButtonFg->c);
         color(0x101921,st::boxDividerBg->c);
         color(0x233141,st::windowBgRipple->c);
@@ -754,11 +1160,48 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
         const auto service=st::msgServiceBg->c;
         palette+=",1e2c3b="+QByteArray::number((uint64(service.rgb()&0xffffff)<<8)|service.alpha(),16);
         color(0x0e1621,Window::Theme::Background()->colorForFill().value_or(st::windowBg->c));
-        if(palette!=*previousPalette) {*backgroundWasSolid=false;*backgroundRequest=Ui::CacheBackgroundRequest();avatarCache->clear();*previousPalette=palette;publish("PG:PALETTE:"+palette);publishEmoji();}
+        if(palette!=*previousPalette) {
+            *backgroundWasSolid=false;*backgroundRequest=Ui::CacheBackgroundRequest();
+            for(auto i=avatarCache->begin();i!=avatarCache->end();) {
+                const auto peer=controller->session().data().peerLoaded(DeserializePeerId(i->first.first));
+                if(!peer || !peer->hasUserpic()) i=avatarCache->erase(i);else ++i;
+            }
+            *previousPalette=palette;publish("PG:PALETTE:"+palette);publishEmoji();
+        }
+        preferences->flush();
+        search->ready(*dialogsReady);
+        search->flush([=](PeerData *peer) {return avatar(peer,46);});
+        userProfile->flush(avatar);
         QByteArray settings;
         const auto setting=[&](const char *id,const QString &text) {settings+=QByteArray(id)+'\t'+text.toUtf8().toHex()+'\n';};
         setting("loading",tr::lng_contacts_loading(tr::now));
         setting("search",tr::lng_dlg_filter(tr::now));
+        setting("search_category_0",tr::lng_recent_chats(tr::now));
+        setting("search_category_1",tr::lng_recent_channels(tr::now));
+        setting("search_category_2",tr::lng_recent_apps(tr::now));
+        setting("search_category_3",tr::lng_recent_posts(tr::now));
+        setting("search_category_4",tr::lng_all_photos(tr::now));
+        setting("search_category_5",tr::lng_all_videos(tr::now));
+        setting("search_category_7",tr::lng_all_links(tr::now));
+        setting("search_category_8",tr::lng_all_files(tr::now));
+        setting("search_category_9",tr::lng_all_music(tr::now));
+        setting("search_category_10",tr::lng_all_voice(tr::now));
+        if(!Core::App().downloadManager().empty()) setting("search_category_6",tr::lng_all_downloads(tr::now));
+        setting("search_global",tr::lng_search_global_results(tr::now));
+        setting("search_empty",tr::lng_search_tab_no_results(tr::now));
+        setting("search_my",tr::lng_search_tab_my_messages(tr::now));
+        setting("search_peer",tr::lng_search_tab_this_chat(tr::now));
+        setting("search_posts",tr::lng_search_tab_public_posts(tr::now));
+        setting("search_archive",tr::lng_search_tab_archive(tr::now));
+        setting("search_all",tr::lng_search_filter_all(tr::now));
+        setting("search_private",tr::lng_search_filter_private(tr::now));
+        setting("search_groups",tr::lng_search_filter_group(tr::now));
+        setting("search_channels",tr::lng_search_filter_channel(tr::now));
+        setting("search_from_archive",tr::lng_search_filter_from_archive(tr::now));
+        setting("search_loading",tr::lng_contacts_loading(tr::now));
+        setting("search_ad",tr::lng_search_sponsored_button(tr::now));
+        setting("copied",tr::lng_text_copied(tr::now));
+        setting("username_copied",tr::lng_username_text_copied(tr::now));
         setting("empty_history",tr::lng_willbe_history(tr::now));
         setting("folders_title",tr::lng_filters_title(tr::now));
         setting("filters_about",tr::lng_filters_about(tr::now));
@@ -767,6 +1210,19 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
         setting("filters_recommended",tr::lng_filters_recommended(tr::now));
         setting("archive",tr::lng_archived_name(tr::now));
         setting("title",tr::lng_menu_settings(tr::now));
+        setting("gifts_title",tr::lng_peer_gifts_title(tr::now));
+        setting("gifts_all",tr::lng_gift_collection_all(tr::now));
+        setting("gift_from",tr::lng_gift_link_label_from(tr::now));
+        setting("gift_date",tr::lng_gift_link_label_date(tr::now));
+        setting("gift_value",tr::lng_gift_link_label_value(tr::now));
+        setting("gift_model",tr::lng_gift_unique_model(tr::now));
+        setting("gift_backdrop",tr::lng_gift_unique_backdrop(tr::now));
+        setting("gift_symbol",tr::lng_gift_unique_symbol(tr::now));
+        setting("gift_ok",tr::lng_box_ok(tr::now));
+        setting("gift_load_failed",tr::lng_bot_media_previews_load_failed(tr::now));
+        setting("gift_terms",tr::lng_credits_box_out_about(tr::now,lt_link,tr::lng_payments_terms_link(tr::now)));
+        setting("gift_terms_label",tr::lng_payments_terms_link(tr::now));
+        setting("gift_terms_url",tr::lng_credits_box_out_about_link(tr::now));
         if(Core::App().domain().accounts().size()<Core::App().domain().maxAccounts()) setting("add_account",tr::lng_menu_add_account(tr::now));
         if(!controller->session().supportMode()) setting("edit_profile",tr::lng_settings_information(tr::now));
         setting("logout",tr::lng_settings_logout(tr::now));
@@ -791,7 +1247,8 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
         const auto profile=self->name().toUtf8().toHex() + '\t' + avatar(self,48)
             + '\t' + tr::lng_menu_set_status(tr::now).toUtf8().toHex()
             + '\t' + (controller->session().settings().phoneNumberHidden() ? QString() : Ui::FormatPhone(self->phone())).toUtf8().toHex()
-            + '\t' + (self->username().isEmpty() ? QString() : (u"@"_q+self->username())).toUtf8().toHex();
+            + '\t' + (self->username().isEmpty() ? QString() : (u"@"_q+self->username())).toUtf8().toHex()
+            + '\t' + QByteArray::number(SerializePeerId(self->id));
         if (profile!=*previousProfile) {
             *previousProfile=profile;
             publish("PG:PROFILE:"+profile.toHex());
@@ -878,6 +1335,14 @@ inline void session(QWidget *widget, Window::SessionController *controller) {
         }
     };
     QObject::connect(timer,&QTimer::timeout,widget,[flushUi] {if(*flushUi) (*flushUi)();});
+    const auto paletteLife=std::make_shared<rpl::lifetime>();
+    const auto paletteQueued=std::make_shared<bool>(false);
+    QObject::connect(widget,&QObject::destroyed,[paletteLife] {paletteLife->destroy();});
+    style::PaletteChanged() | rpl::on_next([=] {
+        if(*paletteQueued) return;
+        *paletteQueued=true;
+        QTimer::singleShot(0,widget,[=] {*paletteQueued=false;if(*flushUi) (*flushUi)();});
+    },*paletteLife);
     const auto frames=new QTimer(widget);
     QObject::connect(frames,&QTimer::timeout,widget,[=] {
         if(!*selected) return;

@@ -81,15 +81,103 @@ pub struct Ripple {
     started: Instant,
     released: Option<Instant>,
 }
+#[derive(Clone, Copy)]
+enum Mask {
+    Circle(f32, f32, f32),
+    Rounded(f32, f32),
+}
+
+fn rounded_ripple(
+    window: &mut gpui::Window,
+    bounds: Bounds<Pixels>,
+    origin: Point<Pixels>,
+    radius: f32,
+    round: f32,
+    color: gpui::Rgba,
+) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    let round = round.min(width / 2.).min(height / 2.).max(0.);
+    let paint = |window: &mut gpui::Window| {
+        window.paint_quad(quad(
+            Bounds::new(
+                origin - point(px(radius), px(radius)),
+                size(px(radius * 2.), px(radius * 2.)),
+            ),
+            px(radius),
+            color,
+            px(0.),
+            rgba(0),
+            gpui::BorderStyle::default(),
+        ))
+    };
+    for (x, y, w, h) in [
+        (0., round, width, height - 2. * round),
+        (round, 0., width - 2. * round, round),
+        (round, height - round, width - 2. * round, round),
+    ] {
+        if w > 0. && h > 0. {
+            window.with_content_mask(
+                Some(gpui::ContentMask {
+                    bounds: Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h))),
+                }),
+                paint,
+            );
+        }
+    }
+    for (x, y, cx, cy) in [
+        (0., 0., round, round),
+        (width - round, 0., width - round, round),
+        (0., height - round, round, height - round),
+        (width - round, height - round, width - round, height - round),
+    ] {
+        window.with_content_mask(
+            Some(gpui::ContentMask {
+                bounds: Bounds::new(
+                    bounds.origin + point(px(x), px(y)),
+                    size(px(round), px(round)),
+                ),
+            }),
+            |window| {
+                lens(
+                    window,
+                    origin,
+                    radius,
+                    bounds.origin + point(px(cx), px(cy)),
+                    round,
+                    color,
+                )
+            },
+        );
+    }
+}
 
 impl Welcome {
+    pub(crate) fn ripple_rounded(
+        &self,
+        id: String,
+        row: Stateful<Div>,
+        radius: f32,
+        color: u32,
+        opacity: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.ripple_with(
+            id,
+            row,
+            Some(Mask::Rounded(radius, opacity)),
+            color,
+            false,
+            cx,
+        )
+    }
     pub fn ripple_row(
         &self,
         id: String,
         row: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.ripple_with(id, row, None, self.color(0x233141), cx)
+        self.ripple_with(id, row, None, self.color(0x233141), false, cx)
     }
 
     pub fn ripple_icon(
@@ -103,8 +191,9 @@ impl Welcome {
         self.ripple_with(
             id,
             row,
-            Some((center.0, center.1, diameter / 2.)),
+            Some(Mask::Circle(center.0, center.1, diameter / 2.)),
             self.color(0x202b36),
+            false,
             cx,
         )
     }
@@ -115,7 +204,7 @@ impl Welcome {
         row: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.ripple_with(id, row, None, self.color(0x2095d0), cx)
+        self.ripple_with(id, row, None, self.color(0x2095d0), false, cx)
     }
 
     pub fn ripple_dialog(
@@ -124,7 +213,7 @@ impl Welcome {
         row: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.ripple_with(id, row, None, self.color(0x233142), cx)
+        self.ripple_with(id, row, None, self.color(0x233142), false, cx)
     }
 
     pub fn ripple_sidebar(
@@ -133,15 +222,45 @@ impl Welcome {
         row: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.ripple_with(id, row, None, self.color(0x233143), cx)
+        self.ripple_with(id, row, None, self.color(0x233143), false, cx)
+    }
+
+    pub fn ripple_toggle(
+        &self,
+        id: String,
+        row: Stateful<Div>,
+        center: (f32, f32),
+        diameter: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.ripple_with(
+            id,
+            row,
+            Some(Mask::Circle(center.0, center.1, diameter / 2.)),
+            self.color(0x202b36),
+            true,
+            cx,
+        )
+    }
+
+    pub fn release_ripples(&mut self) -> bool {
+        let mut changed = false;
+        for ripple in &mut self.ripples {
+            if ripple.released.is_none() {
+                ripple.released = Some(Instant::now());
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn ripple_with(
         &self,
         id: String,
         row: Stateful<Div>,
-        mask: Option<(f32, f32, f32)>,
+        mask: Option<Mask>,
         foreground: u32,
+        isolated: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let bounds = Rc::new(Cell::new(Bounds::default()));
@@ -167,15 +286,26 @@ impl Welcome {
                 let height = f32::from(bounds.size.height);
                 let x = f32::from(origin.x);
                 let y = f32::from(origin.y);
-                let (x, y, width, height) = mask
-                    .map(|(cx, cy, r)| (x - cx + r, y - cy + r, r * 2., r * 2.))
-                    .unwrap_or((x, y, width, height));
+                let (x, y, width, height) = match mask {
+                    Some(Mask::Circle(cx, cy, r)) => (x - cx + r, y - cy + r, r * 2., r * 2.),
+                    _ => (x, y, width, height),
+                };
                 let radius = (x.max(width - x).hypot(y.max(height - y)).round() * shown).round();
                 let opacity = released
                     .map(|t| 1. - (t.elapsed().as_secs_f32() / 0.2).min(1.))
                     .unwrap_or(1.);
-                let color = gpui::rgb(foreground).opacity(opacity);
-                if let Some((x, y, r)) = mask {
+                let color = gpui::rgb(foreground).opacity(
+                    opacity
+                        * match mask {
+                            Some(Mask::Rounded(_, alpha)) => alpha,
+                            _ => 1.,
+                        },
+                );
+                if let Some(Mask::Rounded(round, _)) = mask {
+                    rounded_ripple(window, bounds, bounds.origin + origin, radius, round, color);
+                    return;
+                }
+                if let Some(Mask::Circle(x, y, r)) = mask {
                     lens(
                         window,
                         bounds.origin + origin,
@@ -203,8 +333,26 @@ impl Welcome {
         .inset_0();
         let released = id.clone();
         let outside = id.clone();
+        let captured = id.clone();
         row.overflow_hidden()
             .child(layer)
+            .capture_any_mouse_up(cx.listener(move |view, event: &gpui::MouseUpEvent, _, cx| {
+                if event.button != MouseButton::Left {
+                    return;
+                }
+                let mut changed = false;
+                for ripple in view
+                    .ripples
+                    .iter_mut()
+                    .filter(|r| r.id == captured && r.released.is_none())
+                {
+                    ripple.released = Some(Instant::now());
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
@@ -216,6 +364,9 @@ impl Welcome {
                         started: Instant::now(),
                         released: None,
                     });
+                    if isolated {
+                        cx.stop_propagation();
+                    }
                     cx.notify();
                 }),
             )

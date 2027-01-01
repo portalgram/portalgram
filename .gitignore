@@ -22,12 +22,8 @@ CMakeCache.txt
 *.pem
 *.cmake.local
 
-# Local internal documentation (kept out of repository)
-agents.md
-DECISIONS.md
-STATUS.md
-BACKEND_MIGRATION.md
-BRIDGE.md
-
 !/assets/tdesktop/icons/app/**/*.png
 !/assets/tdesktop/icons/ui/**/*.png
+
+*.[mM][dD]
+!/README.md

@@ -17,7 +17,33 @@ pub enum Page {
     Code,
 }
 
+#[derive(Clone)]
+pub struct Reply {
+    pub peer: u64,
+    pub id: i64,
+    pub sender: String,
+    pub text: String,
+}
+
 pub struct Login {
+    pub search_data: Option<String>,
+    pub search_option: Option<String>,
+    pub profile_music: Option<crate::profile::playlist::List>,
+    pub profile_music_covers:
+        std::collections::BTreeMap<u64, Option<Arc<crate::ui::raster::Raster>>>,
+    pub user_gifts: Option<crate::profile::gifts::Gifts>,
+    pub gift_assets: std::collections::BTreeMap<u32, (char, Arc<[u8]>)>,
+    pub user_profile: Option<crate::profile::Profile>,
+    pub peer_status: Option<(u64, String, bool)>,
+    pub reaction_preferences: Vec<crate::settings::preferences::Preference>,
+    pub history_position: Option<(u64, i64, bool)>,
+    pub preferences: Vec<crate::settings::preferences::Preference>,
+    pub notice: Option<(Instant, String)>,
+    pub media_data: Vec<String>,
+    pub form_data: Option<String>,
+    pub selected_messages: std::collections::BTreeSet<i64>,
+    pub reply: Option<Reply>,
+    pub pending_replies: std::collections::BTreeMap<u64, Reply>,
     pub context_data: Option<String>,
     pub loading_older: bool,
     pub chats: Vec<crate::chats::Chat>,
@@ -80,10 +106,35 @@ pub struct Login {
 }
 
 impl Login {
+    pub fn toggle_selection(&mut self, id: i64) {
+        if id <= 0 || !self.messages.iter().any(|message| message.id == id) {
+            return;
+        }
+        if !self.selected_messages.remove(&id) && self.selected_messages.len() < 100 {
+            self.selected_messages.insert(id);
+        }
+    }
     pub fn new() -> Self {
         let countries = countries();
         let selected = countries.iter().position(|c| c.iso == "US").unwrap_or(0);
         Self {
+            search_data: None,
+            search_option: None,
+            user_gifts: None,
+            profile_music: None,
+            profile_music_covers: std::collections::BTreeMap::new(),
+            gift_assets: std::collections::BTreeMap::new(),
+            user_profile: None,
+            peer_status: None,
+            reaction_preferences: Vec::new(),
+            history_position: None,
+            preferences: Vec::new(),
+            notice: None,
+            media_data: Vec::new(),
+            form_data: None,
+            selected_messages: std::collections::BTreeSet::new(),
+            reply: None,
+            pending_replies: std::collections::BTreeMap::new(),
             context_data: None,
             loading_older: false,
             chats: Vec::new(),
@@ -165,6 +216,8 @@ impl Login {
         if self.selected_chat == Some(chat.id) {
             return;
         }
+        self.reply = None;
+        self.selected_messages.clear();
         if let Some(old) = self.selected_chat {
             self.drafts.insert(old, std::mem::take(&mut self.compose));
         }
@@ -198,6 +251,18 @@ impl Login {
     }
 
     fn require_login(&mut self) {
+        self.profile_music = None;
+        self.profile_music_covers.clear();
+        self.user_gifts = None;
+        self.gift_assets.clear();
+        self.user_profile = None;
+        self.peer_status = None;
+        self.preferences.clear();
+        self.reaction_preferences.clear();
+        self.notice = None;
+        self.selected_messages.clear();
+        self.reply = None;
+        self.pending_replies.clear();
         let hint = profile_directory().join("ui_session");
         if hint.is_file() {
             let _ = std::fs::remove_file(hint);
@@ -285,6 +350,41 @@ impl Login {
         while let Some(event) = self.native.as_ref().and_then(|b| b.events.try_recv().ok()) {
             self.revision = self.revision.wrapping_add(1);
             match event {
+                Event::SearchOption(data) => self.search_option = Some(data),
+                Event::Search(data) => self.search_data = Some(data),
+                Event::Media(data) => self.media_data.push(data),
+                Event::Form(data) => self.form_data = Some(data),
+                Event::Select(id) => {
+                    self.toggle_selection(id);
+                }
+                Event::Confirm(data) => {
+                    self.warning = crate::ui::confirm::Confirm::decode_action(&data)
+                }
+                Event::Reply(data) => {
+                    let mut fields = data.split('|');
+                    let peer = fields.next().and_then(|value| value.parse::<u64>().ok());
+                    let id = fields.next().and_then(|value| value.parse::<i64>().ok());
+                    let sender = fields
+                        .next()
+                        .and_then(crate::chats::unhex)
+                        .and_then(|value| String::from_utf8(value).ok());
+                    let text = fields
+                        .next()
+                        .and_then(crate::chats::unhex)
+                        .and_then(|value| String::from_utf8(value).ok());
+                    if let (Some(peer), Some(id), Some(sender), Some(text)) =
+                        (peer, id, sender, text)
+                    {
+                        if self.selected_chat == Some(peer) && id > 0 {
+                            self.reply = Some(Reply {
+                                peer,
+                                id,
+                                sender,
+                                text,
+                            });
+                        }
+                    }
+                }
                 Event::Context(data) => self.context_data = Some(data),
                 Event::Filters(data) => {
                     if let Some(filters) = crate::folders::decode(&data) {
@@ -332,9 +432,24 @@ impl Login {
                                     }
                                     if old.round_progress == message.round_progress {
                                         message.round_observed = old.round_observed;
+                                        message.round_from = old.round_from;
+                                    } else if old.playback_epoch == message.playback_epoch
+                                        && message.round_audio
+                                        && old.round_audio
+                                        && message.round_progress > 0.
+                                    {
+                                        message.round_progress =
+                                            message.round_progress.max(old.round_progress);
+                                        message.round_from =
+                                            old.round_value().min(message.round_progress);
+                                    } else {
+                                        message.round_from = message.round_progress;
                                     }
+                                } else {
+                                    message.round_from = message.round_progress;
                                 }
                                 if let Some(voice) = message.voice.as_mut() {
+                                    voice.epoch = message.playback_epoch;
                                     if let Some(old) = self
                                         .messages
                                         .iter()
@@ -342,12 +457,6 @@ impl Login {
                                         .and_then(|old| old.voice.as_ref())
                                     {
                                         voice.reconcile(old);
-                                        if voice.playing == old.playing {
-                                            voice.transition = old.transition;
-                                            voice.previous_playing = old.previous_playing;
-                                        } else {
-                                            voice.previous_playing = old.playing;
-                                        }
                                     }
                                 }
                             }
@@ -356,7 +465,10 @@ impl Login {
                         }
                     }
                 }
-                Event::Round(_, _, _, _) | Event::Illustration(_) => {}
+                Event::ArtworkShared(_, _, _, _, _, _, _, _)
+                | Event::Artwork(_, _, _, _, _)
+                | Event::Round(_, _, _, _)
+                | Event::Illustration(_) => {}
                 Event::RoundDecoded(peer, id, serial, image) => {
                     if Some(peer) == self.selected_chat {
                         if let Some(image) = image {
@@ -383,6 +495,7 @@ impl Login {
                         self.folder_pending = true;
                     }
                     self.folder = folder;
+                    self.search_focused = false;
                     self.busy = false;
                     self.search.clear();
                 }
@@ -420,6 +533,124 @@ impl Login {
                     if let Some(rows) = crate::menu::decode_rows(&data) {
                         self.settings_rows = rows;
                     }
+                }
+                Event::Notice(data) => {
+                    if let Some(text) = crate::codec::unhex_limited(&data, 4096)
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                    {
+                        self.notice = Some((Instant::now(), text));
+                    }
+                }
+                Event::Preferences(data) => {
+                    let (section, data) = data
+                        .split_once('|')
+                        .unwrap_or(("notifications", data.as_str()));
+                    let current = match section {
+                        "notifications" => &mut self.preferences,
+                        "reactions" => &mut self.reaction_preferences,
+                        _ => continue,
+                    };
+                    if let Some(rows) = crate::settings::preferences::decode(data, current) {
+                        *current = rows;
+                    }
+                }
+                Event::ProfileMusic(data) => {
+                    if let Some(list) = crate::profile::playlist::List::decode(&data) {
+                        if self.profile_music.as_ref().is_none_or(|old| {
+                            old.peer != list.peer || old.generation != list.generation
+                        }) {
+                            self.profile_music_covers.clear();
+                        }
+                        self.profile_music = Some(list);
+                    }
+                }
+                Event::ProfileMusicCover(data) => {
+                    let parsed = (|| {
+                        let mut fields = data.splitn(4, '|');
+                        Some((
+                            fields.next()?.parse::<u64>().ok()?,
+                            fields.next()?.parse::<u64>().ok()?,
+                            fields.next()?.parse::<u64>().ok()?,
+                            fields.next()?,
+                        ))
+                    })();
+                    if let Some((peer, generation, id, bytes)) = parsed {
+                        if self.profile_music.as_ref().is_some_and(|list| {
+                            list.peer == peer
+                                && list.generation == generation
+                                && list
+                                    .tracks
+                                    .iter()
+                                    .any(|track| track.id == id && track.cover)
+                        }) {
+                            let cover = crate::profile::playlist::decode_cover(bytes).map(Arc::new);
+                            while self.profile_music_covers.len() >= 32 {
+                                self.profile_music_covers.pop_first();
+                            }
+                            self.profile_music_covers.insert(id, cover);
+                        }
+                    }
+                }
+                Event::UserProfile(data) => {
+                    if let Some(profile) =
+                        crate::profile::Profile::decode(&data, self.user_profile.as_ref())
+                    {
+                        self.user_profile = Some(profile);
+                    }
+                }
+                Event::PeerGifts(data) => {
+                    if let Some(gifts) = crate::profile::gifts::Gifts::decode(&data) {
+                        if self.user_gifts.as_ref().is_none_or(|old| {
+                            old.peer != gifts.peer || old.generation != gifts.generation
+                        }) {
+                            self.gift_assets.clear();
+                        }
+                        self.user_gifts = Some(gifts);
+                    }
+                }
+                Event::GiftAsset(data) => {
+                    let parsed = (|| {
+                        let mut f = data.splitn(5, '|');
+                        let (peer, generation, index) = (
+                            f.next()?.parse::<u64>().ok()?,
+                            f.next()?.parse::<u64>().ok()?,
+                            f.next()?.parse::<u32>().ok()?,
+                        );
+                        let kind = match f.next()? {
+                            "j" => 'j',
+                            "p" => 'p',
+                            "e" => 'e',
+                            _ => return None,
+                        };
+                        let bytes = crate::codec::unhex_limited(f.next()?, 5 * 1024 * 1024)?;
+                        Some((peer, generation, index, kind, Arc::<[u8]>::from(bytes)))
+                    })();
+                    if let Some((peer, generation, index, kind, bytes)) = parsed {
+                        if self.user_gifts.as_ref().is_some_and(|gifts| {
+                            gifts.peer == peer
+                                && gifts.generation == generation
+                                && gifts.entries.iter().any(|gift| gift.index == index)
+                        }) {
+                            while self.gift_assets.len() >= 16 {
+                                self.gift_assets.pop_first();
+                            }
+                            self.gift_assets.insert(index, (kind, bytes));
+                        }
+                    }
+                }
+                Event::PeerStatus(data) => {
+                    self.peer_status = (|| {
+                        let mut fields = data.split('|');
+                        Some((
+                            fields.next()?.parse().ok()?,
+                            String::from_utf8(crate::codec::unhex_limited(fields.next()?, 8192)?)
+                                .ok()?,
+                            fields.next()? == "1",
+                        ))
+                    })();
+                }
+                Event::HistoryPosition(peer, id, found) => {
+                    self.history_position = Some((peer, id, found))
                 }
                 Event::Menu(data) => {
                     if let Some(rows) = crate::menu::decode_rows(&data) {

@@ -1,3 +1,5 @@
+#[path = "backend/artwork.rs"]
+mod artwork;
 use std::{
     io::{self, BufRead, Write},
     process::{Child, Command, Stdio},
@@ -64,6 +66,24 @@ fn decode_round(data: &str) -> Option<image::RgbaImage> {
 }
 
 pub enum Event {
+    Search(String),
+    SearchOption(String),
+    ProfileMusic(String),
+    ProfileMusicCover(String),
+    PeerGifts(String),
+    GiftAsset(String),
+    UserProfile(String),
+    PeerStatus(String),
+    Notice(String),
+    Preferences(String),
+    HistoryPosition(u64, i64, bool),
+    Media(String),
+    Artwork(u64, i64, u32, u32, String),
+    ArtworkShared(u64, i64, u32, u32, String, u32, u32, u32),
+    Form(String),
+    Select(i64),
+    Confirm(String),
+    Reply(String),
     Context(String),
     Sending(SendUpdate),
     Settings(String),
@@ -98,6 +118,41 @@ pub enum Event {
 }
 
 fn parse(line: &str) -> Option<Event> {
+    if let Some(data) = line.strip_prefix("PG:MEDIA:") {
+        return (data.len() <= 2 * portalgram::media::decode::MAX_BYTES + 1024)
+            .then(|| Event::Media(data.to_owned()));
+    }
+    if let Some(data) = line.strip_prefix("PG:ARTWORK_SHARED:") {
+        let mut fields = data.split('|');
+        return Some(Event::ArtworkShared(
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.to_owned(),
+            fields.next()?.parse().ok()?,
+            fields
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|v| (1..=3).contains(v))
+                .unwrap_or(2),
+            fields
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|v| *v <= 100)
+                .unwrap_or(0),
+        ));
+    }
+    if let Some(data) = line.strip_prefix("PG:ARTWORK:") {
+        let mut fields = data.splitn(5, '|');
+        return Some(Event::Artwork(
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.to_owned(),
+        ));
+    }
     if let Some(data) = line.strip_prefix("PG:ROUND:") {
         let mut fields = data.splitn(4, ':');
         return Some(Event::Round(
@@ -134,6 +189,30 @@ fn parse(line: &str) -> Option<Event> {
         }
     }
     Some(match line {
+        _ if line.starts_with("PG:SEARCH_OPTION:") => Event::SearchOption(line[17..].to_owned()),
+        _ if line.starts_with("PG:SEARCH:") => Event::Search(line[10..].to_owned()),
+        _ if line.starts_with("PG:PROFILE_MUSIC:") => Event::ProfileMusic(line[17..].to_owned()),
+        _ if line.starts_with("PG:PROFILE_MUSIC_COVER:") => {
+            Event::ProfileMusicCover(line[23..].to_owned())
+        }
+        _ if line.starts_with("PG:PEER_GIFTS:") => Event::PeerGifts(line[14..].to_owned()),
+        _ if line.starts_with("PG:GIFT_ASSET:") => Event::GiftAsset(line[14..].to_owned()),
+        _ if line.starts_with("PG:PEER_PROFILE:") => Event::UserProfile(line[16..].to_owned()),
+        _ if line.starts_with("PG:PEER_STATUS:") => Event::PeerStatus(line[15..].to_owned()),
+        _ if line.starts_with("PG:HISTORY_POSITION:") => {
+            let mut f = line[20..].split('|');
+            Event::HistoryPosition(
+                f.next()?.parse().ok()?,
+                f.next()?.parse().ok()?,
+                f.next()? == "1",
+            )
+        }
+        _ if line.starts_with("PG:PREFERENCES:") => Event::Preferences(line[15..].to_owned()),
+        _ if line.starts_with("PG:NOTICE:") => Event::Notice(line[10..].to_owned()),
+        _ if line.starts_with("PG:FORM:") => Event::Form(line[8..].to_owned()),
+        _ if line.starts_with("PG:SELECT:") => Event::Select(line[10..].parse().ok()?),
+        _ if line.starts_with("PG:CONFIRM:") => Event::Confirm(line[11..].to_owned()),
+        _ if line.starts_with("PG:COMPOSE_REPLY:") => Event::Reply(line[17..].to_owned()),
         _ if line.starts_with("PG:CONTEXT:") => Event::Context(line[11..].to_owned()),
         _ if line.starts_with("PG:ILLUSTRATION:") => Event::Illustration(line[16..].to_owned()),
         _ if line.starts_with("PG:CHAT_STATE:") => Event::ChatState(line[14..].to_owned()),
@@ -170,7 +249,19 @@ fn parse(line: &str) -> Option<Event> {
     })
 }
 
+pub(crate) type ArtworkFrames =
+    Arc<Mutex<std::collections::BTreeMap<(u64, i64), (image::RgbaImage, f32, f32)>>>;
+
+fn decode_artwork(width: u32, height: u32, data: &str) -> Option<image::RgbaImage> {
+    if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
+        return None;
+    }
+    let bytes = crate::codec::unhex_limited(data, 4_194_304)?;
+    image::RgbaImage::from_raw(width, height, bytes)
+}
+
 pub struct Backend {
+    pub artwork: ArtworkFrames,
     child: Child,
     input: SyncSender<Vec<u8>>,
     pub events: Receiver<Event>,
@@ -221,6 +312,8 @@ impl Backend {
         let latest = frame.clone();
         let illustration = Arc::new(Mutex::new(None));
         let latest_illustration = illustration.clone();
+        let artwork: ArtworkFrames = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
+        let latest_artwork = artwork.clone();
         let rounds = Arc::new((
             Mutex::new(RoundWork {
                 pending: std::collections::BTreeMap::new(),
@@ -288,9 +381,46 @@ impl Backend {
         });
         std::thread::spawn(move || {
             let mut palette = 0;
+            let mut shared_artwork = artwork::Reader::default();
             for line in io::BufReader::new(output).lines().map_while(Result::ok) {
                 if let Some(event) = parse(&line) {
-                    if let Event::Palette(_, data) = event {
+                    if let Event::ArtworkShared(
+                        peer,
+                        id,
+                        width,
+                        height,
+                        name,
+                        sequence,
+                        dpr,
+                        bottom,
+                    ) = event
+                    {
+                        if (1..=1024).contains(&width) && (1..=1024).contains(&height) {
+                            if let Some(pixels) =
+                                shared_artwork.read(&name, sequence, (width * height * 4) as usize)
+                            {
+                                if let Some(image) =
+                                    image::RgbaImage::from_raw(width, height, pixels)
+                                {
+                                    let mut frames = latest_artwork.lock().unwrap();
+                                    frames.retain(|(old_peer, _), _| *old_peer == peer);
+                                    frames.insert((peer, id), (image, dpr as f32, bottom as f32));
+                                    while frames.len() > 8 {
+                                        frames.pop_first();
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Event::Artwork(peer, id, width, height, data) = event {
+                        if let Some(image) = decode_artwork(width, height, &data) {
+                            let mut frames = latest_artwork.lock().unwrap();
+                            frames.retain(|(old_peer, _), _| *old_peer == peer);
+                            frames.insert((peer, id), (image, 2., 0.));
+                            while frames.len() > 8 {
+                                frames.pop_first();
+                            }
+                        }
+                    } else if let Event::Palette(_, data) = event {
                         palette =
                             PALETTE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if sender.send(Event::Palette(palette, data)).is_err() {
@@ -331,12 +461,17 @@ impl Backend {
             let _ = sender.send(Event::Closed);
         });
         Ok(Self {
+            artwork,
             child,
             frame,
             illustration,
             input: commands,
             events,
         })
+    }
+
+    pub(crate) fn artwork_requests(&self) -> SyncSender<Vec<u8>> {
+        self.input.clone()
     }
 
     pub fn send(&mut self, command: &str) -> io::Result<()> {
@@ -363,6 +498,15 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn raw_artwork_requires_exact_dimensions_and_preserves_alpha() {
+        let image = super::decode_artwork(1, 1, "ff000080").unwrap();
+        assert_eq!(image.as_raw(), &[255, 0, 0, 128]);
+        assert!(super::decode_artwork(0, 1, "").is_none());
+        assert!(super::decode_artwork(1025, 1, "").is_none());
+        assert!(super::decode_artwork(2, 1, "ff000080").is_none());
+    }
+
     #[test]
     fn only_known_events_are_accepted() {
         assert!(matches!(parse("PG:CODE:5"), Some(Event::Code(5))));

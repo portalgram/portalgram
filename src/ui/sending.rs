@@ -88,11 +88,21 @@ impl Welcome {
             .collect::<String>();
         self.send_nonce = self.send_nonce.wrapping_add(1);
         let nonce = self.send_nonce;
+        let reply = self
+            .login
+            .reply
+            .as_ref()
+            .filter(|reply| Some(reply.peer) == self.login.selected_chat)
+            .cloned();
+        let command = match &reply {
+            Some(reply) => format!("send2:{nonce}|{encoded}|{}", reply.id),
+            None => format!("send2:{nonce}|{encoded}"),
+        };
         if !self
             .login
             .native
             .as_mut()
-            .is_some_and(|backend| backend.send(&format!("send2:{nonce}|{encoded}")).is_ok())
+            .is_some_and(|backend| backend.send(&command).is_ok())
         {
             self.login.error = Some("Could not queue the message. The text was kept.");
             return;
@@ -157,6 +167,10 @@ impl Welcome {
             accepted: false,
         });
         self.login.compose.clear();
+        if let Some(reply) = reply {
+            self.login.pending_replies.insert(nonce, reply);
+            self.login.reply = None;
+        }
         self.caret_since = Instant::now();
         self.caret_lit = true;
         cx.notify();
@@ -171,6 +185,7 @@ impl Welcome {
                     id,
                     animate,
                 } => {
+                    self.login.pending_replies.remove(&nonce);
                     if let Some(flight) = self
                         .sending
                         .iter_mut()
@@ -189,6 +204,14 @@ impl Welcome {
                     }
                 }
                 SendUpdate::Rejected { nonce, restore } => {
+                    if let Some(reply) = self.login.pending_replies.remove(&nonce) {
+                        if restore
+                            && self.login.reply.is_none()
+                            && self.login.selected_chat == Some(reply.peer)
+                        {
+                            self.login.reply = Some(reply);
+                        }
+                    }
                     if restore {
                         if let Some(flight) = self.sending.iter().find(|f| f.nonce == nonce) {
                             self.login.restore_text(flight.peer, &flight.original);
@@ -315,11 +338,17 @@ impl Welcome {
             );
             let morph = f32::from(flight.source_size.height) > super::text::LINE_HEIGHT
                 || target_layout.height > super::text::LINE_HEIGHT;
-            let source_top = if morph {
-                8. + target_layout.height - f32::from(flight.source_size.height)
-            } else {
-                8.
-            };
+            let reply_height = message
+                .reply
+                .as_ref()
+                .map(|reply| reply.height)
+                .unwrap_or(0.);
+            let source_top = reply_height
+                + if morph {
+                    8. + target_layout.height - f32::from(flight.source_size.height)
+                } else {
+                    8.
+                };
             let residual = flight.residual.get().unwrap_or_else(|| {
                 let delta = flight.source - target - point(px(11.), px(source_top));
                 flight.residual.set(Some(delta));
@@ -393,13 +422,25 @@ impl Welcome {
                             .h(px(box_height))
                             .child(self.sending_bubble_chrome(message.out, top, bottom, mix)),
                     )
+                    .when_some(message.reply.as_ref(), |root, reply| {
+                        root.child(
+                            div()
+                                .absolute()
+                                .left(px(11.))
+                                .top(px(8.))
+                                .opacity(mix)
+                                .child(
+                                    self.reply_preview(reply, f32::from(bounds.size.width) - 22.),
+                                ),
+                        )
+                    })
                     .child(ink)
                     .when(morph, |root| {
                         root.child(
                             div()
                                 .absolute()
                                 .left(px(11.))
-                                .top(px(8.))
+                                .top(px(8. + reply_height))
                                 .opacity(mix)
                                 .child(target_layout.render(super::text::LINE_HEIGHT)),
                         )
