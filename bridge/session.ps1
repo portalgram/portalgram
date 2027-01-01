@@ -107,3 +107,7 @@ $path=Join-Path $root 'dialogs/ui/dialogs_suggestions.cpp'
 $content=[IO.File]::ReadAllText($path)
 if(!$content.Contains('portal_search_suggestions.h')) {[IO.File]::WriteAllText($path,$content+"`r`n#include `"portal_search_suggestions.h`"`r`n",[Text.UTF8Encoding]::new($false))}
 if($changed){(Get-Item $path).LastWriteTime=Get-Date}
+$pickerTarget=Join-Path $root 'portal_picker.h'
+$pickerChanged=!(Test-Path $pickerTarget) -or ((Get-FileHash "$PSScriptRoot/picker.h").Hash -ne (Get-FileHash $pickerTarget -ErrorAction SilentlyContinue).Hash)
+Copy-Item "$PSScriptRoot/picker.h" $pickerTarget -Force
+if($pickerChanged){(Get-Item (Join-Path $root 'mainwidget.cpp')).LastWriteTime=Get-Date}

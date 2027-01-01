@@ -279,7 +279,11 @@ impl Welcome {
             let (mut bubble_width, mut bubble_height) = crate::ui::bubble::geometry(
                 &message.text,
                 &message.time,
-                (f32::from(window.viewport_size().width) - self.content_left() - 72.).min(430.),
+                (f32::from(window.viewport_size().width)
+                    - self.content_left()
+                    - self.picker_reserved()
+                    - 72.)
+                    .min(430.),
                 if message.out {
                     crate::ui::metrics::SEND_STATE_SPACE
                 } else {
@@ -293,8 +297,11 @@ impl Welcome {
                 .map(|reply| reply.height)
                 .unwrap_or(0.);
             if let Some(reply) = &message.reply {
-                let available =
-                    (f32::from(window.viewport_size().width) - self.content_left() - 72.).min(430.);
+                let available = (f32::from(window.viewport_size().width)
+                    - self.content_left()
+                    - self.picker_reserved()
+                    - 72.)
+                    .min(430.);
                 let name = crate::ui::text::Layout::new(
                     &reply.sender,
                     available - 39.,
@@ -377,7 +384,10 @@ impl Welcome {
                         message.id,
                         message.voice.as_ref().unwrap(),
                         &message.status,
-                        (f32::from(window.viewport_size().width) - self.content_left() - 72.)
+                        (f32::from(window.viewport_size().width)
+                            - self.content_left()
+                            - self.picker_reserved()
+                            - 72.)
                             .min(416.)
                             - 22.,
                         cx,

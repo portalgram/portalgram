@@ -93,6 +93,7 @@ impl Welcome {
             .cursor(gpui::CursorStyle::IBeam)
             .on_click(cx.listener(|view, _, window, cx| {
                 view.login.search_focused = true;
+                view.picker.focused = false;
                 view.search.cursor = view.login.search.len();
                 window.focus(&view.focus, cx);
                 cx.notify();

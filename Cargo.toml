@@ -35,3 +35,6 @@ path = "tools/media_probe.rs"
 [[example]]
 name = "playback_probe"
 path = "tools/playback_probe.rs"
+
+[profile.dev.package.image-webp]
+opt-level = 3

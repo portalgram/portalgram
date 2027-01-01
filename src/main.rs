@@ -5,11 +5,13 @@ mod chats;
 mod codec;
 mod context_menu;
 mod countries;
+mod emoji;
 mod folders;
 mod form;
 mod history;
 mod login;
 mod menu;
+mod picker;
 mod platform;
 mod profile;
 mod qr;
@@ -28,6 +30,7 @@ use std::sync::Arc;
 use welcome::{Cover, Metrics, pg_content_top, pg_cover};
 
 struct Welcome {
+    picker: picker::State,
     profile: profile::State,
     search: search::State,
     preferences_page: Option<&'static str>,
@@ -209,6 +212,7 @@ impl Welcome {
         let mut login = Login::new();
         login.resume();
         Self {
+            picker: picker::State::default(),
             profile: profile::State::default(),
             search: search::State::default(),
             preferences_page: None,
@@ -248,6 +252,7 @@ impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.profile.tick();
         self.sync_search();
+        self.sync_picker();
         self.profile.sync(self.login.user_profile.as_ref());
         self.sync_profile_gifts();
         self.sync_profile_playlist();
@@ -281,9 +286,11 @@ impl Render for Welcome {
             self.previous_field_height = field_height;
         }
         let background_size = (
-            (f32::from(window.viewport_size().width) - self.content_left())
-                .max(1.)
-                .round() as u32,
+            (f32::from(window.viewport_size().width)
+                - self.content_left()
+                - self.picker_background_reserved())
+            .max(1.)
+            .round() as u32,
             (f32::from(window.viewport_size().height) - caption::HEIGHT as f32)
                 .max(1.)
                 .round() as u32,
@@ -415,6 +422,9 @@ impl Render for Welcome {
             .text_size(px(13.))
             .text_color(rgb(self.color(0xf5f5f5)))
             .capture_any_mouse_up(cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    view.picker_release();
+                }
                 if event.button == gpui::MouseButton::Left && view.release_ripples() {
                     cx.notify();
                 }
@@ -542,6 +552,10 @@ impl Welcome {
                         }
                     }
                 } else if !view.settings.visible() {
+                    if view.login.page == Page::Chats && view.picker_key(event, cx) {
+                        cx.notify();
+                        return;
+                    }
                     if view.login.page == Page::Chats && view.dialog_search_key(event, cx) {
                         cx.notify();
                         return;
@@ -724,6 +738,9 @@ fn main() {
                 font!("OpenSans-SemiBoldItalic.ttf"),
             ])
             .expect("Telegram Desktop fonts");
+        cx.text_system()
+            .add_fonts(crate::emoji::slot_fonts())
+            .expect("Emoji layout fonts");
         let bounds = Bounds::centered(None, size(px(800.), px(624.)), cx);
         cx.open_window(
             WindowOptions {

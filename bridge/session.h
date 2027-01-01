@@ -4,6 +4,7 @@
 #include "portal_preferences.h"
 #include "portal_user_profile.h"
 #include "portal_search.h"
+#include "portal_picker.h"
 #include "portal_form.h"
 #include "main/main_session.h"
 #include "data/data_session.h"
@@ -173,19 +174,6 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
         }
     }
 #endif
-    const auto emojiStyle=std::make_shared<style::EmojiButton>(st::historyAttachEmoji);
-    emojiStyle->bg=st::transparent;
-    const auto emoji=new Ui::EmojiButton(widget,*emojiStyle);
-    QObject::connect(emoji,&QObject::destroyed,[emojiStyle] {});
-    emoji->hide();
-    const auto publishEmoji=[=] {
-        auto image=QImage(emoji->size()*style::DevicePixelRatio(),QImage::Format_ARGB32_Premultiplied);
-        image.setDevicePixelRatio(style::DevicePixelRatio());image.fill(Qt::transparent);
-        {auto painter=QPainter(&image);emoji->render(&painter,QPoint(),QRegion(),QWidget::DrawChildren);}
-        QByteArray png;auto buffer=QBuffer(&png);buffer.open(QIODevice::WriteOnly);image.save(&buffer,"PNG",1);
-        publish("PG:EMOJI_ICON:"+png.toHex());
-    };
-    QTimer::singleShot(0,widget,publishEmoji);
     const auto languageGuard=std::make_shared<base::binary_guard>();
     const auto frameSerial=std::make_shared<uint64>(0);
     const auto rounds=std::make_shared<std::map<int64,std::unique_ptr<RoundPreview>>>();
@@ -228,6 +216,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
     const auto confirmAction=std::make_shared<Fn<void()>>();
     const auto preferences=std::make_shared<Preferences>(widget,controller);
     const auto search=std::make_shared<Search>(widget,controller,dialogs);
+    const auto picker=std::make_shared<Picker>(controller);
     const auto userProfile=std::make_shared<UserProfile>(widget,controller);
     const auto forms=std::make_shared<FormAdapter>();
     const auto artwork=std::make_shared<ArtworkAdapter>(controller);
@@ -255,6 +244,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
     const auto backgroundWasSolid=std::make_shared<bool>(false);
     listen(widget, "PG:SESSION", [=](const QByteArray &line) {
         if(search->handle(line)) return;
+        if(picker->handle(line,*selected)) return;
         if(userProfile->handle(line,*selected)) return;
         if(line=="portal") { widget->window()->setWindowOpacity(0.0);publish("PG:ACTION_OK");return; }
         if(line=="illustration:play") {
@@ -1166,9 +1156,10 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
                 const auto peer=controller->session().data().peerLoaded(DeserializePeerId(i->first.first));
                 if(!peer || !peer->hasUserpic()) i=avatarCache->erase(i);else ++i;
             }
-            *previousPalette=palette;publish("PG:PALETTE:"+palette);publishEmoji();
+            *previousPalette=palette;publish("PG:PALETTE:"+palette);
         }
         preferences->flush();
+        picker->flush();
         search->ready(*dialogsReady);
         search->flush([=](PeerData *peer) {return avatar(peer,46);});
         userProfile->flush(avatar);

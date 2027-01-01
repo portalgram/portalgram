@@ -26,6 +26,8 @@ pub struct Reply {
 }
 
 pub struct Login {
+    pub picker_data: Vec<(bool, String)>,
+    pub picker_sent: Option<String>,
     pub search_data: Option<String>,
     pub search_option: Option<String>,
     pub profile_music: Option<crate::profile::playlist::List>,
@@ -72,7 +74,6 @@ pub struct Login {
     pub revealed: std::collections::BTreeSet<i64>,
     pub menu_rows: Vec<(String, String)>,
     pub settings_rows: Vec<(String, String)>,
-    pub emoji_icon: Option<Arc<gpui::RenderImage>>,
     pub illustration: Option<Arc<gpui::RenderImage>>,
     pub profile: Option<crate::menu::Profile>,
     pub menu: bool,
@@ -118,6 +119,8 @@ impl Login {
         let countries = countries();
         let selected = countries.iter().position(|c| c.iso == "US").unwrap_or(0);
         Self {
+            picker_data: Vec::new(),
+            picker_sent: None,
             search_data: None,
             search_option: None,
             user_gifts: None,
@@ -163,7 +166,6 @@ impl Login {
             revealed: std::collections::BTreeSet::new(),
             menu_rows: Vec::new(),
             settings_rows: Vec::new(),
-            emoji_icon: None,
             illustration: None,
             profile: None,
             menu: false,
@@ -350,6 +352,17 @@ impl Login {
         while let Some(event) = self.native.as_ref().and_then(|b| b.events.try_recv().ok()) {
             self.revision = self.revision.wrapping_add(1);
             match event {
+                Event::PickerSent(data) => self.picker_sent = Some(data),
+                Event::Picker(data) => {
+                    if self.picker_data.len() < 64 {
+                        self.picker_data.push((false, data));
+                    }
+                }
+                Event::PickerAsset(data) => {
+                    if self.picker_data.len() < 64 {
+                        self.picker_data.push((true, data));
+                    }
+                }
                 Event::SearchOption(data) => self.search_option = Some(data),
                 Event::Search(data) => self.search_data = Some(data),
                 Event::Media(data) => self.media_data.push(data),
@@ -499,9 +512,7 @@ impl Login {
                     self.busy = false;
                     self.search.clear();
                 }
-                Event::EmojiIcon(data) => {
-                    self.emoji_icon = crate::ui::icons::decode(&data);
-                }
+
                 Event::NightWarning(data) => {
                     self.warning = crate::ui::confirm::Confirm::decode(&data);
                     self.busy = false;

@@ -338,8 +338,11 @@ impl Welcome {
         let Some(last) = messages.last() else {
             return div();
         };
-        let available =
-            (f32::from(window.viewport_size().width) - self.content_left() - 72.).max(1.);
+        let available = (f32::from(window.viewport_size().width)
+            - self.content_left()
+            - self.picker_reserved()
+            - 72.)
+            .max(1.);
         let width = available.min(st::MEDIA_MAX_SIZE).round();
         let dimensions = messages
             .iter()
@@ -625,8 +628,11 @@ impl Welcome {
         cx: &mut Context<Self>,
     ) -> Div {
         let key = (self.login.selected_chat.unwrap_or(0), message.id);
-        let available =
-            (f32::from(window.viewport_size().width) - self.content_left() - 72.).max(1.);
+        let available = (f32::from(window.viewport_size().width)
+            - self.content_left()
+            - self.picker_reserved()
+            - 72.)
+            .max(1.);
         let geometry = layout::message(
             media.width,
             media.height,

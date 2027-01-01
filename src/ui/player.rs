@@ -465,3 +465,39 @@ impl Welcome {
         div().size_full().child(player.clone())
     }
 }
+
+impl PlayerView {
+    pub(crate) fn preview(
+        source: Source,
+        width: f32,
+        height: f32,
+        icons: [Icon; 4],
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        cx.on_release(|view: &mut Self, cx| {
+            if let Some(frame) = view.frame.take() {
+                cx.drop_image(frame, None);
+            }
+        })
+        .detach();
+        Self {
+            source,
+            looping: true,
+            placement: Placement::Inline {
+                width,
+                height,
+                corners: 0,
+            },
+            player: None,
+            frame: None,
+            status: Status::default(),
+            icons,
+            visible: Rc::new(Cell::new(false)),
+            scheduled: Rc::new(Cell::new(false)),
+            muted: true,
+            dragging: false,
+            resume: false,
+            seeked: Instant::now(),
+        }
+    }
+}

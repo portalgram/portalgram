@@ -142,7 +142,7 @@ impl Renderer {
         image::RgbaImage::from_raw(edge, edge, bytes)
     }
 }
-pub(super) struct Animation {
+pub(crate) struct Animation {
     data: Arc<[u8]>,
     kind: char,
     renderer: Arc<Mutex<Option<Renderer>>>,

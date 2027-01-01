@@ -35,6 +35,9 @@ impl Icon {
         self.current = color;
     }
 
+    pub(crate) fn foreground(&self) -> u32 {
+        self.current
+    }
     pub fn render(&self) -> Img {
         self.raster
             .render(self.width, self.height, self.density.get(), self.current)
@@ -204,6 +207,18 @@ impl Icons {
                 ("info_close", mask!("kit_info_close")),
                 ("top_bar_search", mask!("kit_top_bar_search")),
                 ("title_menu_dots", mask!("kit_title_menu_dots")),
+                ("picker_stickers", mask!("kit_picker_stickers")),
+                ("picker_lock", mask!("kit_picker_lock")),
+                ("picker_recent", mask!("kit_picker_recent")),
+                ("picker_people", mask!("kit_picker_people")),
+                ("picker_nature", mask!("kit_picker_nature")),
+                ("picker_food", mask!("kit_picker_food")),
+                ("picker_activity", mask!("kit_picker_activity")),
+                ("picker_travel", mask!("kit_picker_travel")),
+                ("picker_objects", mask!("kit_picker_objects")),
+                ("picker_symbols", mask!("kit_picker_symbols")),
+                ("picker_settings", mask!("kit_picker_settings")),
+                ("picker_search", mask!("kit_picker_search")),
             ]
             .into(),
             shadow: mask!("slide_shadow"),

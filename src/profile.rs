@@ -7,7 +7,7 @@ use gpui::{
     rgba,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
-mod animation;
+pub(crate) mod animation;
 mod cover;
 pub mod gifts;
 mod music;

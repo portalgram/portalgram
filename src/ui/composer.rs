@@ -1,11 +1,12 @@
 use super::metrics as st;
 use crate::Welcome;
-use gpui::{Context, Div, div, img, prelude::*, px, rgb};
+use gpui::{Context, Div, div, prelude::*, px, rgb};
 
 impl Welcome {
     pub fn compose_width(&self, window: &gpui::Window) -> f32 {
         (f32::from(window.viewport_size().width)
             - self.content_left()
+            - self.picker_reserved()
             - 2. * st::SEND_RIGHT
             - 3. * st::BUTTON_WIDTH)
             .max(40.)
@@ -44,15 +45,41 @@ impl Welcome {
             .justify_center();
         self.ripple_icon(format!("composer:{id}"), button, (22., 23.), 40., cx)
             .child(if id == "emoji" {
-                if let Some(native) = &self.login.emoji_icon {
-                    div().child(
-                        img(native.clone())
-                            .w(px(st::BUTTON_WIDTH))
-                            .h(px(st::BUTTON_HEIGHT)),
+                let (width, height) = icon.dimensions();
+                let color = icon.foreground();
+                div()
+                    .relative()
+                    .w(px(width))
+                    .h(px(height))
+                    .child(icon.render())
+                    .child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let skipx = (width / 4.).floor();
+                                let skipy = (height / 4.).floor();
+                                let line = st::COMPOSER_EMOJI_LINE;
+                                let inner = gpui::Bounds::new(
+                                    bounds.origin
+                                        + gpui::point(px(skipx - line / 2.), px(skipy - line / 2.)),
+                                    gpui::size(
+                                        px(width - 2. * skipx + line),
+                                        px(height - 2. * skipy + line),
+                                    ),
+                                );
+                                window.paint_quad(gpui::quad(
+                                    inner,
+                                    px((width - 2. * skipx + line) / 2.),
+                                    gpui::rgba(0),
+                                    px(line),
+                                    rgb(color),
+                                    gpui::BorderStyle::default(),
+                                ));
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
-                } else {
-                    div().child(icon.render())
-                }
             } else {
                 div().child(icon.render())
             })
@@ -66,7 +93,8 @@ impl Welcome {
         let caret_y = layout.last_y + 5. - scroll;
         let focused = self.focus.is_focused(window)
             && window.is_window_active()
-            && !self.login.search_focused;
+            && !self.login.search_focused
+            && !self.picker.focused;
         let field = div()
             .h(px(field_height + 2. * st::SEND_PADDING))
             .flex_shrink_0()
@@ -92,6 +120,7 @@ impl Welcome {
                     .cursor(gpui::CursorStyle::IBeam)
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.login.search_focused = false;
+                        view.picker.focused = false;
                         window.focus(&view.focus, cx);
                         view.caret_since = std::time::Instant::now();
                         view.caret_lit = true;
@@ -136,7 +165,14 @@ impl Welcome {
                     .absolute()
                     .right(px(st::SEND_RIGHT + st::BUTTON_WIDTH))
                     .top(px(field_height + 2. * st::SEND_PADDING - st::BUTTON_HEIGHT))
-                    .child(self.compose_button("emoji", self.icons.emoji.clone(), cx)),
+                    .child(
+                        self.compose_button("emoji", self.icons.emoji.clone(), cx)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.toggle_picker();
+                                window.focus(&view.focus, cx);
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 div()

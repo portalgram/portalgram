@@ -124,7 +124,8 @@ impl Welcome {
     ) -> gpui::Stateful<gpui::Div> {
         let id = message.id;
         let peer = self.login.selected_chat.unwrap_or(0);
-        let available = (self.viewport_width - self.content_left() - 32.).clamp(64., 512.);
+        let available = (self.viewport_width - self.content_left() - self.picker_reserved() - 32.)
+            .clamp(64., 512.);
         let source = self
             .login
             .native

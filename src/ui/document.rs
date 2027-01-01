@@ -14,8 +14,11 @@ impl Welcome {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let available =
-            (f32::from(window.viewport_size().width) - self.content_left() - 72.).max(1.);
+        let available = (f32::from(window.viewport_size().width)
+            - self.content_left()
+            - self.picker_reserved()
+            - 72.)
+            .max(1.);
         let thumb = file.thumbnail;
         let size = if thumb {
             st::FILE_THUMB_SIZE

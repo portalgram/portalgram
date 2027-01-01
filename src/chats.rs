@@ -127,7 +127,16 @@ impl Welcome {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(self.color(if active { 0xf5f5f9 } else { 0xf5f5fb })))
                         .truncate()
-                        .child(chat.name.replace(['\r', '\n'], " ")),
+                        .child(if crate::emoji::contains(&chat.name) {
+                            crate::ui::text::single_line(
+                                chat.name.replace(['\r', '\n'], " "),
+                                13.,
+                                self.color(if active { 0xf5f5f9 } else { 0xf5f5fb }),
+                                true,
+                            )
+                        } else {
+                            div().child(chat.name.replace(['\r', '\n'], " "))
+                        }),
                 )
                 .child(
                     div()
@@ -145,7 +154,16 @@ impl Welcome {
                             self.color(0x708499)
                         }))
                         .truncate()
-                        .child(chat.preview.replace(['\r', '\n'], " ")),
+                        .child(if crate::emoji::contains(&chat.preview) {
+                            crate::ui::text::single_line(
+                                chat.preview.replace(['\r', '\n'], " "),
+                                13.,
+                                self.color(if active { 0xf5f5fa } else { 0x708499 }),
+                                false,
+                            )
+                        } else {
+                            div().child(chat.preview.replace(['\r', '\n'], " "))
+                        }),
                 );
             if !chat.date.is_empty() {
                 row = row.child(
@@ -227,6 +245,7 @@ impl Welcome {
                         if let Some(chat) =
                             view.login.chats.iter().find(|chat| chat.id == id).cloned()
                         {
+                            view.picker.focused = false;
                             view.login.open_chat(chat);
                         }
                     }
@@ -517,6 +536,8 @@ impl Welcome {
                             ),
                     )
             })
+            .child(self.picker_dock(window, cx))
+            .child(self.picker_popup(window, cx))
             .child(self.sending_overlay(window))
             .child(self.drawer(cx))
             .child(self.settings_layer(window, cx))

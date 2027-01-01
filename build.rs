@@ -247,7 +247,76 @@ fn main() {
             .join("Telegram/SourceFiles/window/window.style")
             .display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        source
+            .join("Telegram/SourceFiles/chat_helpers/chat_helpers.style")
+            .display()
+    );
+    let selector_source = std::fs::read_to_string(
+        source.join("Telegram/SourceFiles/chat_helpers/chat_helpers.style"),
+    )
+    .unwrap();
+    let selector_style = block(&selector_source, "defaultEmojiPan");
     let values = [
+        (
+            "COMPOSER_EMOJI_LINE",
+            number(atom(&selector_source, "historyEmojiCircleLine")),
+        ),
+        (
+            "SELECTOR_STICKER_MIN",
+            number(atom(&selector_source, "stickerPanWidthMin")),
+        ),
+        (
+            "SELECTOR_STICKER_PADDING",
+            number(atom(&selector_source, "stickerPanPadding")),
+        ),
+        (
+            "SELECTOR_GIF_LEFT",
+            number(atom(&selector_source, "inlineResultsLeft")),
+        ),
+        (
+            "SELECTOR_GIF_SKIP",
+            number(atom(&selector_source, "inlineResultsSkip")),
+        ),
+        (
+            "SELECTOR_GIF_HEIGHT",
+            number(atom(&selector_source, "inlineMediaHeight")),
+        ),
+        (
+            "SELECTOR_GIF_MIN",
+            number(atom(&selector_source, "inlineResultsMinWidth")),
+        ),
+        (
+            "SELECTOR_TABS",
+            number(atom(&block(&widgets, "defaultTabsSlider"), "height")),
+        ),
+        (
+            "SELECTOR_WIDTH",
+            number(atom(&selector_source, "emojiPanWidth")),
+        ),
+        (
+            "SELECTOR_MIN_HEIGHT",
+            number(atom(&selector_source, "emojiPanMinHeight")),
+        ),
+        (
+            "SELECTOR_MAX_HEIGHT",
+            number(atom(&selector_source, "emojiPanMaxHeight")),
+        ),
+        (
+            "SELECTOR_CELL",
+            number(atom(&selector_style, "desiredSize")),
+        ),
+        (
+            "SELECTOR_ROW_SUB",
+            number(atom(&selector_style, "verticalSizeSub")),
+        ),
+        ("SELECTOR_HEADER", number(atom(&selector_style, "header"))),
+        ("SELECTOR_FOOTER", number(atom(&selector_style, "footer"))),
+        (
+            "SELECTOR_EMOJI",
+            number(atom(&basic, "emojiSize")) * 4. / 3.,
+        ),
         (
             "FILTERS_WIDTH",
             number(atom(&window_style, "windowFiltersWidth")),
@@ -822,6 +891,18 @@ fn main() {
         ("kit_shop", 0x6c7883ff),
         ("kit_faq", 0x6c7883ff),
         ("kit_emoji_objects", 0x6c7883ff),
+        ("kit_picker_stickers", 0x708499ff),
+        ("kit_picker_lock", 0x708499ff),
+        ("kit_picker_recent", 0x708499ff),
+        ("kit_picker_people", 0x708499ff),
+        ("kit_picker_nature", 0x708499ff),
+        ("kit_picker_food", 0x708499ff),
+        ("kit_picker_activity", 0x708499ff),
+        ("kit_picker_travel", 0x708499ff),
+        ("kit_picker_objects", 0x708499ff),
+        ("kit_picker_symbols", 0x708499ff),
+        ("kit_picker_settings", 0x708499ff),
+        ("kit_picker_search", 0x708499ff),
         ("kit_settings", 0x6c7883ff),
         ("kit_colors", 0x6c7883ff),
         ("kit_channel", 0x6c7883ff),
@@ -976,6 +1057,19 @@ fn main() {
                 "history_down" => "history_down_arrow",
                 "sidebar_menu" => "dialogs/dialogs_menu",
                 "emoji_objects" => "emoji/emoji_objects",
+                "picker_stickers" => "menu/stickers",
+                "picker_lock" => "emoji/premium_lock",
+                "picker_recent" => "emoji/emoji_recent",
+                "picker_people" => "emoji/emoji_smile",
+                "picker_nature" => "emoji/emoji_nature",
+                "picker_food" => "emoji/emoji_food",
+                "picker_activity" => "emoji/emoji_activities",
+                "picker_travel" => "emoji/emoji_travel",
+                "picker_objects" => "emoji/emoji_objects",
+                "picker_symbols" => "emoji/emoji_love",
+                "picker_settings" => "emoji/emoji_settings",
+                "picker_search" => "emoji/emoji_search_input",
+
                 "info_back" => "info/info_back",
                 "info_close" => "info/info_close",
                 "top_bar_search" => "top_bar_search",

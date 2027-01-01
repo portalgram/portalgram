@@ -66,6 +66,9 @@ fn decode_round(data: &str) -> Option<image::RgbaImage> {
 }
 
 pub enum Event {
+    Picker(String),
+    PickerAsset(String),
+    PickerSent(String),
     Search(String),
     SearchOption(String),
     ProfileMusic(String),
@@ -97,7 +100,6 @@ pub enum Event {
     Round(u64, i64, u64, String),
     RoundDecoded(u64, i64, u64, Option<image::RgbaImage>),
     Folder(bool),
-    EmojiIcon(String),
     Menu(String),
     Profile(String),
     Action,
@@ -190,6 +192,9 @@ fn parse(line: &str) -> Option<Event> {
     }
     Some(match line {
         _ if line.starts_with("PG:SEARCH_OPTION:") => Event::SearchOption(line[17..].to_owned()),
+        _ if line.starts_with("PG:PICKER_SENT:") => Event::PickerSent(line[15..].to_owned()),
+        _ if line.starts_with("PG:PICKER_ASSET:") => Event::PickerAsset(line[16..].to_owned()),
+        _ if line.starts_with("PG:PICKER:") => Event::Picker(line[10..].to_owned()),
         _ if line.starts_with("PG:SEARCH:") => Event::Search(line[10..].to_owned()),
         _ if line.starts_with("PG:PROFILE_MUSIC:") => Event::ProfileMusic(line[17..].to_owned()),
         _ if line.starts_with("PG:PROFILE_MUSIC_COVER:") => {
@@ -228,7 +233,6 @@ fn parse(line: &str) -> Option<Event> {
         _ if line.starts_with("PG:PROFILE:") => Event::Profile(line[11..].to_owned()),
         "PG:FOLDER:1" => Event::Folder(true),
         "PG:FOLDER:0" => Event::Folder(false),
-        _ if line.starts_with("PG:EMOJI_ICON:") => Event::EmojiIcon(line[14..].to_owned()),
         "PG:ACTION_OK" => Event::Action,
         "PG:SEND_OK" => Event::Sent,
         "PG:SESSION" => Event::Session,

@@ -1,16 +1,76 @@
-use gpui::{Div, TextAlign, TextRun, Window, WrappedLine, div, font, point, prelude::*, px, rgb};
+use gpui::{
+    App, Bounds, Div, FontWeight, Pixels, Point, TextAlign, TextRun, Window, WrappedLine, div,
+    font, point, prelude::*, px, rgb, size,
+};
 use std::sync::Arc;
 
 pub const LINE_HEIGHT: f32 = 18.;
-
+struct Slot {
+    offset: usize,
+    id: u16,
+}
 pub struct Layout {
     lines: Vec<WrappedLine>,
+    emoji: Vec<(u16, Point<Pixels>)>,
     pub width: f32,
     pub height: f32,
     pub last_x: f32,
     pub last_y: f32,
 }
-
+fn prepare(
+    text: &str,
+    font_size: f32,
+    color: u32,
+    bold: bool,
+) -> (String, Vec<TextRun>, Vec<Slot>) {
+    let mut shaped = String::new();
+    let mut runs = Vec::<TextRun>::new();
+    let mut slots = Vec::new();
+    let mut offset = 0;
+    let mut normal = font("Open Sans");
+    normal.weight = if bold {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::NORMAL
+    };
+    let slot_font = font(format!(
+        "PortalGram Emoji Slots {}",
+        font_size.round().clamp(8., 32.) as u8
+    ));
+    while offset < text.len() {
+        let (length, id) = match crate::emoji::catalog().find(&text[offset..]) {
+            Some((id, length)) => (length, Some(id)),
+            None => (text[offset..].chars().next().unwrap().len_utf8(), None),
+        };
+        let start = shaped.len();
+        if let Some(id) = id {
+            slots.push(Slot { offset: start, id });
+            shaped.push('\u{fffc}');
+        } else {
+            shaped.push_str(&text[offset..offset + length]);
+        }
+        let current = if id.is_some() {
+            slot_font.clone()
+        } else {
+            normal.clone()
+        };
+        let run_length = shaped.len() - start;
+        if let Some(last) = runs.last_mut().filter(|r| r.font == current) {
+            last.len += run_length;
+        } else {
+            runs.push(TextRun {
+                len: run_length,
+                font: current,
+                color: rgb(color).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        offset += length;
+    }
+    (shaped, runs, slots)
+}
 impl Layout {
     pub fn new(
         text: &str,
@@ -20,21 +80,25 @@ impl Layout {
         line_height: f32,
         window: &Window,
     ) -> Self {
-        let run = TextRun {
-            len: text.len(),
-            font: font("Open Sans"),
-            color: rgb(color).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
+        Self::styled(text, width, font_size, color, line_height, false, window)
+    }
+    fn styled(
+        text: &str,
+        width: f32,
+        font_size: f32,
+        color: u32,
+        line_height: f32,
+        bold: bool,
+        window: &Window,
+    ) -> Self {
+        let (shaped, runs, slots) = prepare(text, font_size, color, bold);
         let lines = window
             .text_system()
             .shape_text(
-                text.to_owned().into(),
+                shaped.into(),
                 px(font_size),
-                &[run],
-                Some(px(width)),
+                &runs,
+                Some(px(width.max(1.))),
                 None,
             )
             .unwrap_or_default()
@@ -48,6 +112,29 @@ impl Layout {
         let last = lines
             .last()
             .and_then(|line| line.position_for_index(line.len(), px(line_height)));
+        let mut emoji = Vec::new();
+        let mut offset = 0;
+        let mut y = 0.;
+        let advance = 20. * font_size / font_size.round().clamp(8., 32.);
+        for line in &lines {
+            for slot in slots
+                .iter()
+                .filter(|slot| slot.offset >= offset && slot.offset + 3 <= offset + line.len())
+            {
+                if let Some(p) = line.position_for_index(slot.offset - offset + 3, px(line_height))
+                {
+                    emoji.push((
+                        slot.id,
+                        point(
+                            p.x - px(advance) + px(1.),
+                            p.y + px(y + (line_height - 18.) / 2.),
+                        ),
+                    ));
+                }
+            }
+            offset += line.len() + 1;
+            y += f32::from(line.size(px(line_height)).height);
+        }
         Self {
             width: lines
                 .iter()
@@ -57,30 +144,122 @@ impl Layout {
             last_y: height - line_height,
             height,
             lines,
+            emoji,
         }
     }
-
+    pub(crate) fn paint(
+        &self,
+        origin: Point<Pixels>,
+        line_height: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut at = origin;
+        for line in &self.lines {
+            if line
+                .paint(at, px(line_height), TextAlign::Left, None, window, cx)
+                .is_err()
+            {
+                return;
+            }
+            at += point(px(0.), line.size(px(line_height)).height);
+        }
+        for &(id, position) in &self.emoji {
+            crate::emoji::paint(
+                id,
+                Bounds::new(origin + position, size(px(18.), px(18.))),
+                window,
+            );
+        }
+    }
     pub fn render(self, line_height: f32) -> Div {
         let width = self.width;
         let height = self.height;
-        let lines = Arc::new(self.lines);
+        let layout = Arc::new(self);
         div().w(px(width)).h(px(height)).flex_shrink_0().child(
             gpui::canvas(
                 |_, _, _| (),
-                move |bounds, _, window, cx| {
-                    let mut origin = bounds.origin;
-                    for line in lines.iter() {
-                        if line
-                            .paint(origin, px(line_height), TextAlign::Left, None, window, cx)
-                            .is_err()
-                        {
-                            break;
-                        }
-                        origin += point(px(0.), line.size(px(line_height)).height);
-                    }
-                },
+                move |bounds, _, window, cx| layout.paint(bounds.origin, line_height, window, cx),
             )
             .size_full(),
         )
+    }
+}
+pub fn single_line(text: String, font_size: f32, color: u32, bold: bool) -> Div {
+    div().w_full().h(px(LINE_HEIGHT)).overflow_hidden().child(
+        gpui::canvas(
+            move |bounds, window, _| {
+                let mut layout = Layout::styled(
+                    &text,
+                    1_000_000.,
+                    font_size,
+                    color,
+                    LINE_HEIGHT,
+                    bold,
+                    window,
+                );
+                if layout.width > f32::from(bounds.size.width) {
+                    let mut ends = vec![0];
+                    let mut offset = 0;
+                    while offset < text.len() {
+                        offset += crate::emoji::catalog()
+                            .find(&text[offset..])
+                            .map(|(_, n)| n)
+                            .unwrap_or_else(|| text[offset..].chars().next().unwrap().len_utf8());
+                        ends.push(offset);
+                    }
+                    let mut low = 0;
+                    let mut high = ends.len();
+                    while low + 1 < high {
+                        let mid = (low + high) / 2;
+                        let test = Layout::styled(
+                            &format!("{}…", &text[..ends[mid]]),
+                            1_000_000.,
+                            font_size,
+                            color,
+                            LINE_HEIGHT,
+                            bold,
+                            window,
+                        );
+                        if test.width <= f32::from(bounds.size.width) {
+                            low = mid;
+                        } else {
+                            high = mid;
+                        }
+                    }
+                    layout = Layout::styled(
+                        &format!("{}…", &text[..ends[low]]),
+                        1_000_000.,
+                        font_size,
+                        color,
+                        LINE_HEIGHT,
+                        bold,
+                        window,
+                    );
+                }
+                layout
+            },
+            |bounds, layout, window, cx| layout.paint(bounds.origin, LINE_HEIGHT, window, cx),
+        )
+        .size_full(),
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn placeholders_never_contain_system_emoji() {
+        let (text, runs, slots) = prepare("a 😀😃😄😁\n👩🏽‍💻 🇷🇺", 13., 0xffffff, false);
+        assert_eq!(slots.len(), 6);
+        assert_eq!(text.chars().filter(|c| *c == '\u{fffc}').count(), 6);
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+        assert!(!text.contains('😀'));
+    }
+    #[test]
+    fn ascii_text_is_unchanged() {
+        let (text, runs, slots) = prepare("Hello\nworld", 13., 0xffffff, false);
+        assert_eq!(text, "Hello\nworld");
+        assert_eq!(runs.len(), 1);
+        assert!(slots.is_empty());
     }
 }
