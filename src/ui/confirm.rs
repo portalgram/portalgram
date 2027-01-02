@@ -6,6 +6,7 @@ pub struct Confirm {
     command: Option<String>,
     text: String,
     title: String,
+    attention: bool,
     alternative: Option<(String, String)>,
     accept: String,
     cancel: String,
@@ -35,6 +36,7 @@ impl Confirm {
         Self {
             command: Some(command),
             title: String::new(),
+            attention: false,
             alternative: None,
             text,
             accept,
@@ -42,6 +44,14 @@ impl Confirm {
             shown: true,
             changed: Instant::now(),
         }
+    }
+    pub(crate) fn attention(mut self) -> Self {
+        self.attention = true;
+        self
+    }
+    pub(crate) fn with_title(mut self, title: String) -> Self {
+        self.title = title;
+        self
     }
     pub fn decode(data: &str) -> Option<Self> {
         let data = String::from_utf8(unhex(data)?).ok()?;
@@ -64,6 +74,7 @@ impl Confirm {
             command: None,
             text,
             title,
+            attention: false,
             alternative,
             accept,
             cancel,
@@ -234,7 +245,18 @@ impl Welcome {
                                 d.child(button("confirm-alternative", label, cx).on_click(
                                     cx.listener(move |v, _, _, cx| {
                                         v.cancel_confirmation();
-                                        v.login.command(&command);
+                                        if let Some(id) =
+                                            command.strip_prefix("preferences:open:").and_then(
+                                                crate::settings::notification_type::scope_index,
+                                            )
+                                        {
+                                            v.settings.navigate(
+                                                crate::settings::Page::NotificationType(id),
+                                                false,
+                                            );
+                                        } else {
+                                            v.login.command(&command);
+                                        }
                                         cx.notify();
                                     }),
                                 ))

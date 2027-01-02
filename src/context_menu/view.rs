@@ -18,6 +18,23 @@ impl Welcome {
             origin,
         );
     }
+    pub(crate) fn notification_context(&mut self, scope: &str, peer: u64, origin: Point<Pixels>) {
+        self.open_context("notification:menu", format!("{scope}|{peer}"), origin);
+        self.context.action_prefix = "notification:menu_action".into();
+    }
+    pub(crate) fn notification_tone_context(
+        &mut self,
+        epoch: u64,
+        id: &str,
+        origin: Point<Pixels>,
+    ) {
+        self.open_context("notification:tone_menu", format!("{epoch}|{id}"), origin);
+        self.context.action_prefix = "notification:menu_action".into();
+    }
+    pub(crate) fn notification_duration_context(&mut self, epoch: u64, origin: Point<Pixels>) {
+        self.open_context("notification:duration_menu", epoch, origin);
+        self.context.action_prefix = "notification:menu_action".into();
+    }
     pub fn open_chat_context(&mut self, peer: u64, origin: Point<Pixels>) {
         self.open_context("context_chat", peer, origin);
     }
@@ -46,6 +63,7 @@ impl Welcome {
     }
 
     fn open_context(&mut self, kind: &str, target: impl std::fmt::Display, origin: Point<Pixels>) {
+        self.context.action_prefix.clear();
         self.context.generation = self.context.generation.wrapping_add(1);
         self.context.origin = origin;
         self.context.clear_items();
@@ -377,8 +395,8 @@ impl Welcome {
                         return;
                     }
                     view.context.close();
-                    view.login
-                        .command(&format!("context_action:{generation}|{id}"));
+                    let command = view.context.action_command(id);
+                    view.login.command(&command);
                     cx.stop_propagation();
                     cx.notify();
                 }));

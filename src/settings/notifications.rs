@@ -5,14 +5,71 @@ use gpui::{Context, Div, div, prelude::*, px, rgb};
 
 impl Welcome {
     pub(crate) fn notification_settings(&self, page: Page, cx: &mut Context<Self>) -> Div {
-        let mut body = div().flex().flex_col().w_full().pb(px(16.));
-        let rows = if page == Page::Reactions {
-            &self.login.reaction_preferences
-        } else {
-            &self.login.preferences
+        let rows = match page {
+            Page::Reactions => &self.login.reaction_preferences,
+            Page::NotificationType(index) => &self.login.notification_preferences[index as usize],
+            _ => &self.login.preferences,
         };
+        self.notification_rows(rows, cx).pb(px(16.))
+    }
+    fn notification_rows(
+        &self,
+        rows: &[super::preferences::Preference],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut body = div().flex().flex_col().w_full();
+        let mut skip = 0;
         for (index, row) in rows.iter().enumerate() {
+            if index < skip {
+                continue;
+            }
+            if row.kind == Kind::End {
+                continue;
+            }
+            if row.kind == Kind::Group {
+                let mut depth = 1;
+                let mut end = rows.len();
+                for (n, other) in rows.iter().enumerate().skip(index + 1) {
+                    if other.kind == Kind::Group {
+                        depth += 1;
+                    } else if other.kind == Kind::End {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = n;
+                            break;
+                        }
+                    }
+                }
+                skip = end + 1;
+                let inner = &rows[index + 1..end];
+                let p = row.progress();
+                let group = div()
+                    .relative()
+                    .flex_shrink_0()
+                    .h(px(preference_group_height(inner) * p))
+                    .overflow_hidden()
+                    .when(p > 0., |d| d.child(self.notification_rows(inner, cx)))
+                    .child(
+                        gpui::canvas(
+                            move |_, _, _| (),
+                            move |_, _, window, _| {
+                                if p > 0. && p < 1. {
+                                    window.on_next_frame(|w, _| w.refresh());
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                body = body.child(group);
+                continue;
+            }
+
             if matches!(row.kind, Kind::Meta | Kind::Check) {
+                continue;
+            }
+            if row.kind == Kind::Peer {
+                body = body.child(self.notification_exception(row, cx));
                 continue;
             }
             if row.kind == Kind::Sample {
@@ -69,7 +126,10 @@ impl Welcome {
                 continue;
             }
             if row.kind == Kind::Heading {
-                if index > 0 {
+                if rows[..index]
+                    .iter()
+                    .any(|r| !matches!(r.kind, Kind::Meta | Kind::End))
+                {
                     body = body.child(super::divider(self.color(0x101921)));
                 }
                 body = body.child(self.settings_heading(row.title.clone()));
@@ -84,7 +144,7 @@ impl Welcome {
             let enabled = row.enabled;
             let thumb_hover = self.settings.preference_thumb_hover.as_deref() == Some(id.as_str());
             let mut item = div()
-                .id(("preference", index))
+                .id(format!("preference-row-{id}"))
                 .relative()
                 .w_full()
                 .h(px(if split {
@@ -110,10 +170,40 @@ impl Welcome {
                     })
                 })
                 .opacity(if enabled { 1. } else { 0.5 });
-            if let Some(icon) = self.icons.kit.get(row.icon.as_str()) {
-                item = item.child(icon.render().flex_shrink_0());
+            if matches!(row.id.as_str(), "clear" | "add") {
+                item = item.text_color(rgb(self.color(if row.id == "clear" {
+                    0xe85a5a
+                } else {
+                    0x6ab3f3
+                })));
             }
-            if row.kind == Kind::Slider {
+            if let Some(icon) = self.icons.kit.get(row.icon.as_str()) {
+                item = item.child(
+                    if row.id == "clear" {
+                        icon.render_tinted(self.color(0xe85a5a))
+                    } else {
+                        icon.render()
+                    }
+                    .flex_shrink_0(),
+                );
+            }
+            if row.kind == Kind::Action && !row.details.is_empty() {
+                item = item.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(13.))
+                        .child(div().min_w_0().flex_1().truncate().child(row.title.clone()))
+                        .child(
+                            div()
+                                .text_color(rgb(self.color(0x6ab3f3)))
+                                .child(row.details.clone()),
+                        ),
+                );
+            } else if row.kind == Kind::Slider {
                 item = item.child(
                     div()
                         .w_full()
@@ -170,6 +260,7 @@ impl Welcome {
                         self.color(0x6c7883),
                         self.color(0x5288c1),
                     ));
+                let thumb_right_id = id.clone();
                 let thumb = self
                     .ripple_toggle(
                         format!("preference-thumb-{id}"),
@@ -185,8 +276,27 @@ impl Welcome {
                         st::SETTINGS_ROW_HEIGHT,
                         cx,
                     )
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |v, event: &gpui::MouseDownEvent, _, cx| {
+                            if thumb_right_id == "enabled" {
+                                v.open_notification_menu(0, event.position);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
                         if enabled {
+                            if action == "enabled"
+                                && value == 1
+                                && matches!(view.settings.page, Page::NotificationType(_))
+                            {
+                                view.open_notification_menu(0, event.position());
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
                             view.change_preference(
                                 &action,
                                 if choice {
@@ -311,12 +421,32 @@ impl Welcome {
                     );
             }
             let kind = row.kind;
+            let right_id = id.clone();
             body = body.child(
                 self.ripple_row(format!("preference-{id}"), item, cx)
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |v, event: &gpui::MouseDownEvent, _, cx| {
+                            if right_id == "enabled" {
+                                v.open_notification_menu(0, event.position);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
                         if enabled {
                             if kind == Kind::Toggle {
-                                view.change_preference(&id, 1 - value);
+                                if id == "enabled"
+                                    && value == 1
+                                    && matches!(view.settings.page, Page::NotificationType(_))
+                                {
+                                    view.open_notification_menu(0, event.position());
+                                } else {
+                                    view.change_preference(&id, 1 - value);
+                                }
+                            } else if kind == Kind::Action {
+                                view.notification_action(&id, cx);
                             } else if kind == Kind::Select {
                                 if let Some(options) = options.clone() {
                                     view.settings.choice = Some(super::choice::Choice::new(
@@ -341,7 +471,11 @@ impl Welcome {
                                 } else if id == "reactions" {
                                     view.settings.navigate(Page::Reactions, false);
                                 } else {
-                                    view.login.command(&format!("preferences:open:{id}"));
+                                    if let Some(index) = super::notification_type::scope_index(&id)
+                                    {
+                                        view.settings
+                                            .navigate(Page::NotificationType(index), false);
+                                    }
                                 }
                             }
                         }
@@ -354,6 +488,10 @@ impl Welcome {
     }
 
     pub(super) fn change_preference(&mut self, id: &str, value: u16) {
+        if matches!(self.settings.page, Page::NotificationType(_)) {
+            self.change_notification_type(id, value);
+            return;
+        }
         let rows = match self.settings.page {
             Page::Notifications => &mut self.login.preferences,
             Page::Reactions => &mut self.login.reaction_preferences,
@@ -397,4 +535,37 @@ impl Welcome {
             .clamp(0., 1.);
         self.change_preference(id, ((fraction * 99.).round() as u16) + 1);
     }
+}
+
+fn preference_group_height(rows: &[super::preferences::Preference]) -> f32 {
+    let mut height = 0.;
+    let mut index = 0;
+    while index < rows.len() {
+        let row = &rows[index];
+        if row.kind == Kind::Group {
+            let mut depth = 1;
+            let mut end = rows.len();
+            for (n, other) in rows.iter().enumerate().skip(index + 1) {
+                if other.kind == Kind::Group {
+                    depth += 1;
+                } else if other.kind == Kind::End {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = n;
+                        break;
+                    }
+                }
+            }
+            height += preference_group_height(&rows[index + 1..end]) * row.progress();
+            index = end + 1;
+            continue;
+        }
+        height += match row.kind {
+            Kind::Meta | Kind::End => 0.,
+            Kind::Slider => 64.,
+            _ => st::SETTINGS_ROW_HEIGHT,
+        };
+        index += 1;
+    }
+    height
 }

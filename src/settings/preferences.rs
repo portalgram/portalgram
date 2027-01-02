@@ -3,6 +3,11 @@ use std::time::Instant;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Heading,
+    Group,
+    End,
+    Action,
+    Peer,
+    Number,
     Meta,
     Sample,
     Check,
@@ -71,9 +76,15 @@ pub struct Preference {
 
 impl Preference {
     pub fn progress(&self) -> f32 {
-        let duration = if self.kind == Kind::Check { 0.2 } else { 0.18 };
+        let duration = if self.kind == Kind::Check {
+            0.2
+        } else if self.kind == Kind::Group {
+            0.15
+        } else {
+            0.18
+        };
         let t = (self.changed.elapsed().as_secs_f32() / duration).min(1.);
-        let phase = if self.kind == Kind::Check {
+        let phase = if matches!(self.kind, Kind::Check | Kind::Group) {
             t
         } else {
             1. - (1. - t).powi(3)
@@ -97,15 +108,20 @@ pub fn requires_confirmation(rows: &[Preference], id: &str) -> bool {
 }
 
 pub fn decode(data: &str, old: &[Preference]) -> Option<Vec<Preference>> {
-    let bytes = crate::codec::unhex_limited(data, 128 * 1024)?;
+    let bytes = crate::codec::unhex_limited(data, 4 * 1024 * 1024)?;
     let text = String::from_utf8(bytes).ok()?;
     text.lines()
-        .take(128)
+        .take(4096)
         .map(|line| {
             let mut fields = line.split('\t');
             let id = fields.next()?.to_owned();
             let kind = match fields.next()? {
                 "heading" => Kind::Heading,
+                "group" => Kind::Group,
+                "end" => Kind::End,
+                "action" => Kind::Action,
+                "peer" => Kind::Peer,
+                "number" => Kind::Number,
                 "meta" => Kind::Meta,
                 "sample" => Kind::Sample,
                 "check" => Kind::Check,
@@ -126,7 +142,12 @@ pub fn decode(data: &str, old: &[Preference]) -> Option<Vec<Preference>> {
             let value = fields.next()?.parse::<u16>().ok()?;
             if matches!(
                 kind,
-                Kind::Toggle | Kind::Split | Kind::Check | Kind::Account | Kind::Radio
+                Kind::Toggle
+                    | Kind::Split
+                    | Kind::Check
+                    | Kind::Account
+                    | Kind::Radio
+                    | Kind::Group
             ) && value > 1
                 || kind == Kind::Slider && value > 100
                 || kind == Kind::Choice && value > 2
@@ -144,7 +165,7 @@ pub fn decode(data: &str, old: &[Preference]) -> Option<Vec<Preference>> {
                 None
             };
             let previous = old.iter().find(|row| row.id == id);
-            let avatar_key = if kind == Kind::Account {
+            let avatar_key = if matches!(kind, Kind::Account | Kind::Peer) {
                 fields.next().unwrap_or("").to_owned()
             } else {
                 String::new()

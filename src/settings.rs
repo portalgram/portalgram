@@ -2,7 +2,9 @@ use crate::{Welcome, platform};
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb};
 use std::time::Instant;
 mod choice;
+mod notification_dialog;
 mod notification_preview;
+pub(crate) mod notification_type;
 mod notifications;
 pub mod preferences;
 
@@ -31,9 +33,13 @@ pub enum Page {
     Folders,
     Notifications,
     Reactions,
+    NotificationType(u8),
 }
 
 pub struct State {
+    pub notification_dialog: Option<notification_dialog::Dialog>,
+    notification_dialog_epoch: u64,
+    notification_dialog_closed: u64,
     pub notifications_scroll: gpui::ScrollHandle,
     pub notification_accounts_expanded: bool,
     notification_accounts_from: f32,
@@ -77,6 +83,9 @@ impl State {
             crate::ui::theme_transition::Mode::Fade
         };
         Self {
+            notification_dialog: None,
+            notification_dialog_epoch: 0,
+            notification_dialog_closed: 0,
             notification_accounts_expanded: false,
             notification_accounts_from: 0.,
             notification_accounts_changed: Instant::now() - std::time::Duration::from_secs(1),
@@ -127,6 +136,14 @@ impl State {
         self.notification_accounts_from = self.notification_accounts_progress();
         self.notification_accounts_expanded = !self.notification_accounts_expanded;
         self.notification_accounts_changed = Instant::now();
+    }
+    pub fn reset_notification_session(&mut self) {
+        self.notification_dialog = None;
+        self.notification_dialog_epoch = 0;
+        self.notification_dialog_closed = 0;
+        self.choice = None;
+        self.preference_drag = None;
+        self.preference_thumb_hover = None;
     }
     pub fn restore_icon(&mut self, scale: f32) {
         if self.window_icons.is_none() || self.window_icon_scale != scale {
@@ -203,7 +220,7 @@ impl State {
             Page::Appearance => self.navigate(Page::PortalGram, true),
             Page::Folders => self.navigate(Page::Main, true),
             Page::Notifications => self.navigate(Page::Main, true),
-            Page::Reactions => self.navigate(Page::Notifications, true),
+            Page::Reactions | Page::NotificationType(_) => self.navigate(Page::Notifications, true),
         }
     }
 
@@ -473,7 +490,9 @@ impl Welcome {
     fn settings_page(&self, page: Page, cx: &mut Context<Self>) -> Div {
         let mut body = div().w_full().flex().flex_col();
         match page {
-            Page::Notifications | Page::Reactions => return self.notification_settings(page, cx),
+            Page::Notifications | Page::Reactions | Page::NotificationType(_) => {
+                return self.notification_settings(page, cx);
+            }
             Page::Folders => {
                 body = self.folder_settings(cx);
             }
@@ -821,6 +840,11 @@ impl Welcome {
             Page::Appearance => self.custom_text("Оформление", "Appearance"),
             Page::Folders => self.settings_text("folders_title", "Folders"),
             Page::Notifications => self.settings_text("notifications", "Notifications and Sounds"),
+            Page::NotificationType(index) => self.login.notification_preferences[index as usize]
+                .iter()
+                .find(|r| r.id == "title")
+                .map(|r| r.title.clone())
+                .unwrap_or_default(),
             Page::Reactions => self
                 .login
                 .preferences
@@ -902,6 +926,9 @@ impl Welcome {
                             Page::Folders => "settings-folders-scroll",
                             Page::Notifications => "settings-notifications-scroll",
                             Page::Reactions => "settings-reactions-scroll",
+                            Page::NotificationType(0) => "settings-private-scroll",
+                            Page::NotificationType(1) => "settings-groups-scroll",
+                            Page::NotificationType(_) => "settings-channels-scroll",
                         })
                         .size_full()
                         .overflow_y_scroll()

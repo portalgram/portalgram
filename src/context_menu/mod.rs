@@ -68,6 +68,21 @@ mod tests {
     }
 
     #[test]
+    fn notification_actions_keep_their_own_namespace() {
+        let mut state = State {
+            generation: 8,
+            shown: true,
+            action_prefix: "notification:menu_action".into(),
+            ..Default::default()
+        };
+        state.receive(&packet(8, "3\t536f756e64\t\t0\t1\t0\t0\n"));
+        state.key("down");
+        assert_eq!(
+            state.key("enter").as_deref(),
+            Some("notification:menu_action:8|3")
+        );
+    }
+    #[test]
     fn ignores_old_and_closed_requests_and_rejects_partial_models() {
         let mut state = State {
             generation: 4,
@@ -186,6 +201,7 @@ mod tests {
 
 #[derive(Default)]
 pub struct State {
+    action_prefix: String,
     generation: u64,
     origin: Point<Pixels>,
     items: Vec<Item>,
@@ -203,6 +219,17 @@ pub struct State {
 }
 
 impl State {
+    fn action_command(&self, id: usize) -> String {
+        format!(
+            "{}:{}|{id}",
+            if self.action_prefix.is_empty() {
+                "context_action"
+            } else {
+                &self.action_prefix
+            },
+            self.generation
+        )
+    }
     fn pointer_hover(
         &mut self,
         id: usize,
@@ -384,7 +411,7 @@ impl State {
                     self.selected = None;
                     return None;
                 }
-                let command = format!("context_action:{}|{selected}", self.generation);
+                let command = self.action_command(selected);
                 self.close();
                 return Some(command);
             }

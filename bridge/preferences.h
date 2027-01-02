@@ -24,12 +24,16 @@
 #include "settings/sections/settings_notifications_type.h"
 #include "settings/sections/settings_notifications_reactions.h"
 
+#include "portal_notification_details.h"
+
 namespace PortalBridge {
 class Preferences {
 public:
-    Preferences(QWidget *widget, Window::SessionController *controller) : _widget(widget), _controller(controller) {}
+    Preferences(QWidget *widget, Window::SessionController *controller) : _widget(widget), _controller(controller), _details(widget,controller) {}
     bool handle(const QByteArray &line, Fn<void(QString,QString,QString,QByteArray,Fn<void()>)> confirm) {
+        if(_details.handle(line)){if(line.startsWith("notification:open:"))_section=Section::None;return true;}
         if(line=="preferences:notifications") {
+            _details.close();
             _section=Section::Notifications;_previous.clear();
             _controller->session().data().notifySettings().loadExceptions();
             _controller->session().api().reactionsNotifySettings().reload();
@@ -37,8 +41,8 @@ public:
             _controller->session().api().reloadContactSignupSilent();
             return true;
         }
-        if(line=="preferences:reactions") {_section=Section::Reactions;_previous.clear();_controller->session().api().reactionsNotifySettings().reload();return true;}
-        if(line=="preferences:close") {_section=Section::None;return true;}
+        if(line=="preferences:reactions") {_details.close();_section=Section::Reactions;_previous.clear();_controller->session().api().reactionsNotifySettings().reload();return true;}
+        if(line=="preferences:close") {_details.close();_section=Section::None;return true;}
         if(line.startsWith("preferences:open:")) {
             const auto id=line.mid(17);
             if(id!="private" && id!="groups" && id!="channels" && id!="reactions") return true;
@@ -105,6 +109,7 @@ public:
     }
 
     void flush(Fn<QByteArray(PeerData*,int)> avatar) {
+        if(_details.active()){_details.flush(avatar);return;}
         if(_section==Section::None) return;
         QByteArray data;
         const auto row=[&](const char *id,const char *kind,const QString &label,const char *icon,int value,const QString &details=QString(),bool enabled=true,const QByteArray &options=QByteArray()) {
@@ -191,6 +196,7 @@ public:
         if(data!=_previous) {_previous=data;publish("PG:PREFERENCES:"+data.toHex());}
     }
 private:
+    NotificationDetails _details;
     QWidget *_widget;
     Window::SessionController *_controller;
     enum class Section { None, Notifications, Reactions };

@@ -343,6 +343,14 @@ fn main() {
     let screen_size = size("notificationsBoxScreenSize");
     let sample_size = size("notificationSampleSize");
     let values = [
+        (
+            "NOTIFY_MUTE_HEIGHT",
+            number(atom(&controls, "historyMessagesTTLPickerHeight")),
+        ),
+        (
+            "NOTIFY_MUTE_ITEM",
+            number(atom(&controls, "historyMessagesTTLPickerItemHeight")),
+        ),
         ("NOTIFY_SCREEN_WIDTH", screen_size[0]),
         ("NOTIFY_SCREEN_HEIGHT", screen_size[1]),
         (
@@ -990,6 +998,7 @@ fn main() {
         ("kit_media_voice", 0x6c7883ff),
         ("kit_media_links", 0x6c7883ff),
         ("kit_notify_check", 0xffffffff),
+        ("kit_notify_sound", 0x708499ff),
         ("kit_notify_monitor", 0x708499ff),
         ("kit_media_gif", 0x6c7883ff),
         ("kit_gift_star", 0xffb222ff),
@@ -1139,6 +1148,8 @@ fn main() {
             source.join("Telegram/Resources/icons/menu/wallet.svg")
         } else if name == "kit_notify_check" {
             source.join("Telegram/lib_ui/icons/default_checkbox_check.png")
+        } else if name == "kit_notify_sound" {
+            source.join("Telegram/Resources/icons/menu/sound_enable.png")
         } else if name == "kit_notify_monitor" {
             source.join("Telegram/Resources/icons/monitor.png")
         } else if name == "kit_title_menu_dots" {

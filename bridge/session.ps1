@@ -6,6 +6,7 @@ Copy-Item "$PSScriptRoot/form.h" "$root/portal_form.h" -Force
 Copy-Item "$PSScriptRoot/artwork.h" "$root/portal_artwork.h" -Force
 Copy-Item "$PSScriptRoot/media.h" "$root/portal_media.h" -Force
 Copy-Item "$PSScriptRoot/preferences.h" "$root/portal_preferences.h" -Force
+Copy-Item "$PSScriptRoot/notification_details.h" "$root/portal_notification_details.h" -Force
 Copy-Item "$PSScriptRoot/user_profile.h" "$root/portal_user_profile.h" -Force
 Copy-Item "$PSScriptRoot/profile_gifts.h" "$root/portal_profile_gifts.h" -Force
 Copy-Item "$PSScriptRoot/profile_music.h" "$root/portal_profile_music.h" -Force

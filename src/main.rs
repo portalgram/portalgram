@@ -253,10 +253,16 @@ impl Welcome {
 
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.login.notification_session_reset) {
+            self.preferences_page = None;
+            self.settings.reset_notification_session();
+            self.context.close();
+        }
         self.profile.tick();
         self.sync_search();
         self.sync_picker();
         self.sync_sticker_pack();
+        self.sync_notification_dialog();
         self.sync_inline_assets(cx);
         self.profile.sync(self.login.user_profile.as_ref());
         self.sync_profile_gifts();
@@ -359,6 +365,9 @@ impl Render for Welcome {
         {
             Some(settings::Page::Notifications) => Some("preferences:notifications"),
             Some(settings::Page::Reactions) => Some("preferences:reactions"),
+            Some(settings::Page::NotificationType(0)) => Some("notification:open:private"),
+            Some(settings::Page::NotificationType(1)) => Some("notification:open:groups"),
+            Some(settings::Page::NotificationType(_)) => Some("notification:open:channels"),
             _ => None,
         };
         if preferences_page != self.preferences_page {
@@ -442,6 +451,7 @@ impl Render for Welcome {
         let root = root.child(self.media_viewer(window, cx));
         let root = root.child(self.user_profile_layer(window, cx));
         let root = root.child(self.sticker_pack_layer(window, cx));
+        let root = root.child(self.notification_dialog(window, cx));
         let root = root.child(self.confirmation(window, cx));
         let root = root.child(self.context_layer(window, cx));
         let root = root.child(self.form_layer(window, cx));
@@ -493,6 +503,10 @@ impl Welcome {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 if view.theme.blocks_input(view.login.palette_revision) {
+                    return;
+                }
+                if view.notification_dialog_key(event, cx) {
+                    cx.notify();
                     return;
                 }
                 if view.preference_choice_key(&event.keystroke.key) {

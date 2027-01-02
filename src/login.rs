@@ -41,6 +41,10 @@ pub struct Login {
     pub gift_assets: std::collections::BTreeMap<u32, (char, Arc<[u8]>)>,
     pub user_profile: Option<crate::profile::Profile>,
     pub peer_status: Option<(u64, String, bool)>,
+    pub notification_preferences: [Vec<crate::settings::preferences::Preference>; 3],
+    pub notification_profile: Option<u64>,
+    pub notification_session_reset: bool,
+    pub notification_dialog_rows: Option<String>,
     pub reaction_preferences: Vec<crate::settings::preferences::Preference>,
     pub history_position: Option<(u64, i64, bool)>,
     pub preferences: Vec<crate::settings::preferences::Preference>,
@@ -137,6 +141,10 @@ impl Login {
             gift_assets: std::collections::BTreeMap::new(),
             user_profile: None,
             peer_status: None,
+            notification_preferences: std::array::from_fn(|_| Vec::new()),
+            notification_dialog_rows: None,
+            notification_profile: None,
+            notification_session_reset: false,
             reaction_preferences: Vec::new(),
             history_position: None,
             preferences: Vec::new(),
@@ -592,9 +600,20 @@ impl Login {
                     let (section, data) = data
                         .split_once('|')
                         .unwrap_or(("notifications", data.as_str()));
+                    if section == "notification_profile" {
+                        self.notification_profile = data.parse().ok();
+                        continue;
+                    }
+                    if section == "notification_dialog" {
+                        self.notification_dialog_rows = Some(data.to_owned());
+                        continue;
+                    }
                     let current = match section {
                         "notifications" => &mut self.preferences,
                         "reactions" => &mut self.reaction_preferences,
+                        "private" => &mut self.notification_preferences[0],
+                        "groups" => &mut self.notification_preferences[1],
+                        "channels" => &mut self.notification_preferences[2],
                         _ => continue,
                     };
                     if let Some(rows) = crate::settings::preferences::decode(data, current) {
@@ -717,6 +736,12 @@ impl Login {
                     self.busy = false;
                 }
                 Event::Session => {
+                    self.notification_session_reset = true;
+                    self.notification_preferences = std::array::from_fn(|_| Vec::new());
+                    self.notification_dialog_rows = None;
+                    self.notification_profile = None;
+                    self.preferences.clear();
+                    self.reaction_preferences.clear();
                     self.native_visible = false;
                     let _ = std::fs::write(profile_directory().join("ui_session"), "1");
                     self.loading_dialogs = true;
