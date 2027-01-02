@@ -7,21 +7,34 @@ use std::sync::Arc;
 pub const LINE_HEIGHT: f32 = 18.;
 struct Slot {
     offset: usize,
-    id: u16,
+    id: Option<u16>,
+    custom: Option<u64>,
 }
 pub struct Layout {
     lines: Vec<WrappedLine>,
     emoji: Vec<(u16, Point<Pixels>)>,
+    custom: Vec<(u64, Option<u16>, Point<Pixels>)>,
+    color: u32,
     pub width: f32,
     pub height: f32,
     pub last_x: f32,
     pub last_y: f32,
 }
+#[cfg(test)]
 fn prepare(
     text: &str,
     font_size: f32,
     color: u32,
     bold: bool,
+) -> (String, Vec<TextRun>, Vec<Slot>) {
+    prepare_custom(text, font_size, color, bold, &[])
+}
+fn prepare_custom(
+    text: &str,
+    font_size: f32,
+    color: u32,
+    bold: bool,
+    custom: &[crate::inline_assets::Span],
 ) -> (String, Vec<TextRun>, Vec<Slot>) {
     let mut shaped = String::new();
     let mut runs = Vec::<TextRun>::new();
@@ -38,18 +51,26 @@ fn prepare(
         font_size.round().clamp(8., 32.) as u8
     ));
     while offset < text.len() {
-        let (length, id) = match crate::emoji::catalog().find(&text[offset..]) {
+        let span = custom.iter().find(|s| s.start == offset);
+        let (mut length, id) = match crate::emoji::catalog().find(&text[offset..]) {
             Some((id, length)) => (length, Some(id)),
             None => (text[offset..].chars().next().unwrap().len_utf8(), None),
         };
+        if let Some(span) = span {
+            length = span.end - span.start;
+        }
         let start = shaped.len();
-        if let Some(id) = id {
-            slots.push(Slot { offset: start, id });
+        if id.is_some() || span.is_some() {
+            slots.push(Slot {
+                offset: start,
+                id,
+                custom: span.map(|s| s.document),
+            });
             shaped.push('\u{fffc}');
         } else {
             shaped.push_str(&text[offset..offset + length]);
         }
-        let current = if id.is_some() {
+        let current = if id.is_some() || span.is_some() {
             slot_font.clone()
         } else {
             normal.clone()
@@ -91,7 +112,49 @@ impl Layout {
         bold: bool,
         window: &Window,
     ) -> Self {
-        let (shaped, runs, slots) = prepare(text, font_size, color, bold);
+        Self::styled_custom(
+            text,
+            width,
+            font_size,
+            color,
+            line_height,
+            bold,
+            &[],
+            window,
+        )
+    }
+    pub(crate) fn with_custom(
+        text: &str,
+        width: f32,
+        font_size: f32,
+        color: u32,
+        line_height: f32,
+        custom: &[crate::inline_assets::Span],
+        window: &Window,
+    ) -> Self {
+        Self::styled_custom(
+            text,
+            width,
+            font_size,
+            color,
+            line_height,
+            false,
+            custom,
+            window,
+        )
+    }
+    fn styled_custom(
+        text: &str,
+        width: f32,
+        font_size: f32,
+        color: u32,
+        line_height: f32,
+        bold: bool,
+        custom: &[crate::inline_assets::Span],
+        window: &Window,
+    ) -> Self {
+        let (shaped, runs, slots) = prepare_custom(text, font_size, color, bold, custom);
+
         let lines = window
             .text_system()
             .shape_text(
@@ -113,6 +176,7 @@ impl Layout {
             .last()
             .and_then(|line| line.position_for_index(line.len(), px(line_height)));
         let mut emoji = Vec::new();
+        let mut custom = Vec::new();
         let mut offset = 0;
         let mut y = 0.;
         let advance = 20. * font_size / font_size.round().clamp(8., 32.);
@@ -123,19 +187,22 @@ impl Layout {
             {
                 if let Some(p) = line.position_for_index(slot.offset - offset + 3, px(line_height))
                 {
-                    emoji.push((
-                        slot.id,
-                        point(
-                            p.x - px(advance) + px(1.),
-                            p.y + px(y + (line_height - 18.) / 2.),
-                        ),
-                    ));
+                    let at = point(
+                        p.x - px(advance) + px(1.),
+                        p.y + px(y + (line_height - 18.) / 2.),
+                    );
+                    if let Some(document) = slot.custom {
+                        custom.push((document, slot.id, at));
+                    } else if let Some(id) = slot.id {
+                        emoji.push((id, at));
+                    }
                 }
             }
             offset += line.len() + 1;
             y += f32::from(line.size(px(line_height)).height);
         }
         Self {
+            color,
             width: lines
                 .iter()
                 .map(|line| f32::from(line.width()))
@@ -145,6 +212,7 @@ impl Layout {
             height,
             lines,
             emoji,
+            custom,
         }
     }
     pub(crate) fn paint(
@@ -171,6 +239,20 @@ impl Layout {
                 window,
             );
         }
+    }
+    pub(crate) fn render_custom(self, line_height: f32, cx: &mut App) -> Div {
+        let custom = self.custom.clone();
+        let color = self.color;
+        let mut body = self.render(line_height).relative();
+        for (document, fallback, at) in custom {
+            body = body.child(
+                crate::inline_assets::colored_element(document, fallback, 18., color, cx)
+                    .absolute()
+                    .left(at.x)
+                    .top(at.y),
+            );
+        }
+        body
     }
     pub fn render(self, line_height: f32) -> Div {
         let width = self.width;

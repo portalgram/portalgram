@@ -15,6 +15,7 @@ pub fn geometry(
     time: &str,
     available: f32,
     extra_info: f32,
+    custom: &[crate::inline_assets::Span],
     window: &Window,
 ) -> (f32, f32) {
     let width = (available - 22.).min(408.).max(40.);
@@ -31,12 +32,13 @@ pub fn geometry(
     ) + st::DATE_SPACE
         + extra_info
         - st::DATE_DELTA_X;
-    let layout = super::text::Layout::new(
+    let layout = super::text::Layout::with_custom(
         text,
         width,
         st::FONT_SIZE,
         0xffffff,
         super::text::LINE_HEIGHT,
+        custom,
         window,
     );
     let inner = layout

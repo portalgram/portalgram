@@ -6,9 +6,16 @@ use crate::{Welcome, emoji, login::Page, ui::metrics as st};
 use gpui::{Context, Div, Window, div, point, prelude::*, px};
 use model::Snapshot;
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc, time::Instant};
-#[derive(Default)]
+#[derive(Clone)]
+struct Transition {
+    started: Instant,
+    old: Box<State>,
+    direction: f32,
+}
+#[derive(Clone, Default)]
 pub struct State {
     pub shown: bool,
+    transition: Option<Transition>,
     changed: Option<Instant>,
     closing: bool,
     from_phase: f32,
@@ -22,6 +29,7 @@ pub struct State {
     epoch: u64,
     peer: u64,
     requested: Option<String>,
+    loaded_request: Option<String>,
     pub snapshot: Option<Snapshot>,
     scroll: gpui::ScrollHandle,
     recent: Vec<u16>,
@@ -36,6 +44,13 @@ pub struct State {
     players: RefCell<BTreeMap<(u64, u16, u16), gpui::Entity<crate::ui::player::PlayerView>>>,
 }
 impl State {
+    fn label(&self, key: &str, fallback: &str) -> String {
+        self.snapshot
+            .as_ref()
+            .and_then(|s| s.labels.get(key))
+            .cloned()
+            .unwrap_or_else(|| fallback.into())
+    }
     pub fn visible(&self) -> bool {
         self.shown
             || self.closing
@@ -132,6 +147,14 @@ impl Welcome {
         }
     }
     pub(crate) fn sync_picker(&mut self) {
+        if self
+            .picker
+            .transition
+            .as_ref()
+            .is_some_and(|t| t.started.elapsed().as_secs_f32() >= 0.2)
+        {
+            self.picker.transition = None;
+        }
         if let Some(sent) = self.login.picker_sent.take() {
             if self.login.selected_chat == Some(self.picker.peer)
                 && sent
@@ -150,7 +173,6 @@ impl Welcome {
                 self.login.command("picker_close");
             }
             if !self.picker.visible() {
-                self.picker.animations.borrow_mut().clear();
                 self.picker.players.borrow_mut().clear();
             }
             return;
@@ -165,10 +187,12 @@ impl Welcome {
             self.picker.peer = self.login.selected_chat.unwrap_or(0);
             self.picker.epoch = self.picker.epoch.wrapping_add(1);
             self.picker.requested = Some(request.clone());
-            self.picker.snapshot = None;
+            if self.picker.loaded_request.as_ref() != Some(&request) {
+                self.picker.snapshot = None;
+                self.picker.scroll.set_offset(point(px(0.), px(0.)));
+            }
             *self.picker.more_requested.borrow_mut() = None;
             self.picker.asset_requests.borrow_mut().clear();
-            self.picker.scroll.set_offset(point(px(0.), px(0.)));
             self.login
                 .command(&format!("picker:{}|{request}", self.picker.epoch));
         }
@@ -199,6 +223,7 @@ impl Welcome {
                                 .then_some((base, variant))
                         })
                         .collect();
+                    self.picker.loaded_request = self.picker.requested.clone();
                     self.picker.snapshot = Some(snapshot);
                 }
             } else {
@@ -263,12 +288,29 @@ impl Welcome {
         }
     }
     fn picker_label(&self, key: &str, fallback: &str) -> String {
-        self.picker
-            .snapshot
-            .as_ref()
-            .and_then(|s| s.labels.get(key))
-            .cloned()
-            .unwrap_or_else(|| fallback.into())
+        self.picker.label(key, fallback)
+    }
+    fn switch_picker_tab(&mut self, tab: u8) {
+        if self.picker.tab == tab {
+            return;
+        }
+        self.picker.transition = None;
+        let previous = self.picker.clone();
+        let direction = if tab > previous.tab { 1. } else { -1. };
+        self.picker.tab = tab;
+        self.picker.query.clear();
+        self.picker.cursor = 0;
+        self.picker.select_all = false;
+        self.picker.focused = false;
+        self.picker.variants = None;
+        self.picker.snapshot = None;
+        self.picker.scroll = gpui::ScrollHandle::new();
+        self.picker.asset_requests = std::rc::Rc::new(RefCell::new(BTreeMap::new()));
+        self.picker.transition = Some(Transition {
+            started: Instant::now(),
+            old: Box::new(previous),
+            direction,
+        });
     }
     fn picker_choose_emoji(&mut self, index: u16) {
         let Some(entry) = emoji::catalog().entries.get(index as usize) else {

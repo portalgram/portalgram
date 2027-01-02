@@ -26,6 +26,7 @@ pub struct Reply {
 }
 
 pub struct Login {
+    pub inline_assets: Vec<String>,
     pub picker_data: Vec<(bool, String)>,
     pub picker_sent: Option<String>,
     pub search_data: Option<String>,
@@ -119,6 +120,7 @@ impl Login {
         let countries = countries();
         let selected = countries.iter().position(|c| c.iso == "US").unwrap_or(0);
         Self {
+            inline_assets: Vec::new(),
             picker_data: Vec::new(),
             picker_sent: None,
             search_data: None,
@@ -352,6 +354,13 @@ impl Login {
         while let Some(event) = self.native.as_ref().and_then(|b| b.events.try_recv().ok()) {
             self.revision = self.revision.wrapping_add(1);
             match event {
+                Event::InlineAsset(data) => {
+                    if self.inline_assets.iter().map(|s| s.len()).sum::<usize>() + data.len()
+                        <= 24 * 1024 * 1024
+                    {
+                        self.inline_assets.push(data);
+                    }
+                }
                 Event::PickerSent(data) => self.picker_sent = Some(data),
                 Event::Picker(data) => {
                     if self.picker_data.len() < 64 {

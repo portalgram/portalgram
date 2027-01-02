@@ -6,7 +6,7 @@ impl Welcome {
             return div();
         }
         if self.picker.phase() < 1. {
-            window.request_animation_frame();
+            window.on_next_frame(|window, _| window.refresh());
         }
         div()
             .relative()
@@ -18,6 +18,7 @@ impl Welcome {
                 self.picker_body(
                     st::SELECTOR_WIDTH,
                     self.viewport_height - crate::caption::HEIGHT as f32,
+                    window,
                     cx,
                 )
                 .absolute()
@@ -34,7 +35,7 @@ impl Welcome {
             .clamp(st::SELECTOR_MIN_HEIGHT, st::SELECTOR_MAX_HEIGHT);
         let (width_phase, height_phase, alpha) = self.picker.popup_frame();
         if self.picker.phase() < 1. {
-            window.request_animation_frame();
+            window.on_next_frame(|window, _| window.refresh());
         }
         let panel = div()
             .id("selector-popup")
@@ -61,15 +62,25 @@ impl Welcome {
             .border_color(rgb(self.color(0x202b36)))
             .opacity(alpha)
             .child(
-                self.picker_body(width, height, cx)
+                self.picker_body(width, height, window, cx)
                     .absolute()
                     .right_0()
                     .bottom_0(),
-            );
+            )
+            .when(self.picker.phase() < 1., |panel| {
+                panel.child(div().absolute().inset_0().occlude())
+            });
         div().child(panel)
     }
-    fn picker_body(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    fn picker_body(
+        &self,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut tabs = div()
+            .relative()
             .h(px(st::SELECTOR_TABS))
             .w_full()
             .flex()
@@ -101,45 +112,184 @@ impl Welcome {
                         .flex()
                         .items_center()
                         .px(px(4.))
-                        .child(self.picker_label(key, fallback))
-                        .when(active, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .bottom_0()
-                                    .w_full()
-                                    .h(px(3.))
-                                    .rounded_t(px(2.))
-                                    .bg(rgb(self.color(0x6ab3f3))),
-                            )
-                        }),
+                        .child(self.picker_label(key, fallback)),
                 );
             tabs = tabs.child(
                 self.ripple_row(format!("selector-tab-{tab}"), button, cx)
                     .on_click(cx.listener(move |v, _, _, cx| {
-                        v.picker.tab = tab;
-                        v.picker.query.clear();
-                        v.picker.focused = false;
-                        v.picker.variants = None;
+                        v.switch_picker_tab(tab);
                         cx.notify();
                     })),
             );
         }
-        let body_height = (height - st::SELECTOR_TABS - st::SELECTOR_FOOTER - 44.).max(40.);
+        let labels = [
+            self.picker_label("emoji", "Emoji"),
+            self.picker_label("stickers", "Stickers"),
+            self.picker_label("gifs", "GIF"),
+        ];
+        let target = self.picker.tab as usize;
+        let (from, phase) = self
+            .picker
+            .transition
+            .as_ref()
+            .map(|t| {
+                (
+                    t.old.tab as usize,
+                    crate::ui::panel::ease_out_circ(t.started.elapsed().as_secs_f32() / 0.15),
+                )
+            })
+            .unwrap_or((target, 1.));
+        let color = self.color(0x6ab3f3);
+        tabs = tabs.child(
+            gpui::canvas(
+                move |_, window, _| {
+                    labels.map(|text| {
+                        let mut font = gpui::font("Open Sans");
+                        font.weight = FontWeight::SEMIBOLD;
+                        let run = gpui::TextRun {
+                            len: text.len(),
+                            font,
+                            color: rgb(color).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        f32::from(
+                            window
+                                .text_system()
+                                .shape_line(text.into(), px(13.), &[run], None)
+                                .width(),
+                        ) + 8.
+                    })
+                },
+                move |bounds, widths, window, _| {
+                    let from_width = widths[from];
+                    let to_width = widths[target];
+                    let bar_width = from_width + (to_width - from_width) * phase;
+                    let center =
+                        (from as f32 + 0.5 + (target as f32 - from as f32) * phase) * width / 3.;
+                    window.paint_quad(gpui::quad(
+                        gpui::Bounds::new(
+                            bounds.origin + point(px(center - bar_width / 2.), px(0.)),
+                            gpui::size(px(bar_width), px(6.)),
+                        ),
+                        px(2.),
+                        rgb(color),
+                        px(0.),
+                        gpui::rgba(0),
+                        gpui::BorderStyle::default(),
+                    ));
+                },
+            )
+            .absolute()
+            .left_0()
+            .bottom_0()
+            .w_full()
+            .h(px(3.)),
+        );
+        let page_height = height - st::SELECTOR_TABS;
+        let mut pages = div()
+            .relative()
+            .w_full()
+            .h(px(page_height))
+            .overflow_hidden();
+        if let Some(transition) = self
+            .picker
+            .transition
+            .as_ref()
+            .filter(|t| t.started.elapsed().as_secs_f32() < 0.2)
+        {
+            window.on_next_frame(|window, _| window.refresh());
+            let phase =
+                crate::ui::panel::ease_out_circ(transition.started.elapsed().as_secs_f32() / 0.2);
+            let old = self
+                .picker_page(width, page_height, &transition.old, cx)
+                .absolute()
+                .top_0()
+                .left(px(-transition.direction * width * phase));
+            let new = self
+                .picker_page(width, page_height, &self.picker, cx)
+                .absolute()
+                .top_0()
+                .left(px(transition.direction * width * (1. - phase)));
+            pages = pages
+                .child(old)
+                .child(new)
+                .child(div().absolute().inset_0().occlude());
+        } else {
+            pages = pages.child(self.picker_page(width, page_height, &self.picker, cx));
+        }
+        let mut panel = div()
+            .relative()
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(self.color(0x17212b)))
+            .text_color(rgb(self.color(0xf5f5f5)))
+            .font_family("Open Sans")
+            .child(tabs)
+            .child(pages);
+        if let Some(index) = self.picker.variants {
+            let choices = emoji::catalog().variants(index);
+            let (left, top) = self
+                .picker
+                .variant_origin
+                .unwrap_or((width - 232., height - 90.));
+            let popup_width = choices.len() as f32 * 36. + 8.;
+            let mut row = div()
+                .absolute()
+                .top(px(if top > 88. { top - 44. } else { top + 36. }.clamp(
+                    st::SELECTOR_TABS,
+                    height - 44. - st::SELECTOR_FOOTER,
+                )))
+                .left(px(left.clamp(7., (width - popup_width - 7.).max(7.))))
+                .h(px(44.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(self.color(0x101921)))
+                .bg(rgb(self.color(0x202b36)))
+                .flex()
+                .items_center()
+                .px(px(4.));
+            for id in choices {
+                row = row.child(
+                    div()
+                        .id(("selector-skin", usize::from(id)))
+                        .size(px(36.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(emoji::element(id, 24.))
+                        .on_click(cx.listener(move |v, _, window, cx| {
+                            v.picker_choose_emoji(id);
+                            window.focus(&v.focus, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            panel = panel.child(row);
+        }
+        panel
+    }
+    fn picker_page(&self, width: f32, height: f32, state: &State, cx: &mut Context<Self>) -> Div {
+        let body_height = (height - st::SELECTOR_FOOTER - 44.).max(40.);
         let mut body = div()
             .id("selector-scroll")
             .relative()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.picker.scroll);
+            .track_scroll(&state.scroll);
         let mut headers = Vec::new();
-        if self.picker.tab == 0 {
-            let (grid, positions) = self.picker_emoji_grid(width, body_height, cx);
+        if state.tab == 0 {
+            let (grid, positions) = self.picker_emoji_grid(width, body_height, state, cx);
             headers = positions;
             body = body.child(grid);
         } else {
-            body = body.child(self.picker_media_grid(width, body_height, cx));
+            body = body.child(self.picker_media_grid(width, body_height, state, cx));
         }
         let mut footer = div()
             .h(px(st::SELECTOR_FOOTER))
@@ -148,8 +298,8 @@ impl Welcome {
             .items_center()
             .flex_shrink_0()
             .bg(rgb(self.color(0x17212b)));
-        if self.picker.tab == 0 {
-            let at = -f32::from(self.picker.scroll.offset().y);
+        if state.tab == 0 {
+            let at = -f32::from(state.scroll.offset().y);
             let active = headers
                 .iter()
                 .rev()
@@ -199,8 +349,8 @@ impl Welcome {
                         })),
                 );
             }
-        } else if self.picker.tab == 1 {
-            if let Some(snapshot) = &self.picker.snapshot {
+        } else if state.tab == 1 {
+            if let Some(snapshot) = &state.snapshot {
                 let mut packs = div()
                     .id("selector-packs")
                     .w_full()
@@ -214,7 +364,7 @@ impl Welcome {
                     y += st::SELECTOR_HEADER
                         + (section.items.len() as f32 / columns as f32).ceil() * edge;
                     let icon = if let Some(item) = section.items.first() {
-                        self.picker_asset_view(item, 28., 28., cx)
+                        self.picker_asset_view(item, 28., 28., state, cx)
                     } else {
                         div().child(self.icons.kit["picker_stickers"].render())
                     };
@@ -241,7 +391,8 @@ impl Welcome {
                 footer = footer.child(packs);
             }
         }
-        let mut panel = div()
+        let page = div()
+            .id(("selector-page", state.tab as u64))
             .relative()
             .w(px(width))
             .h(px(height))
@@ -249,71 +400,27 @@ impl Welcome {
             .flex_col()
             .overflow_hidden()
             .bg(rgb(self.color(0x17212b)))
-            .text_color(rgb(self.color(0xf5f5f5)))
-            .font_family("Open Sans")
-            .child(tabs)
-            .child(self.picker_search_field(cx))
+            .child(self.picker_search_field(state, cx))
             .child(body)
             .child(footer);
-        if let Some(index) = self.picker.variants {
-            let choices = emoji::catalog().variants(index);
-            let (left, top) = self
-                .picker
-                .variant_origin
-                .unwrap_or((width - 232., height - 90.));
-            let popup_width = choices.len() as f32 * 36. + 8.;
-            let mut row = div()
-                .absolute()
-                .top(px(if top > 88. { top - 44. } else { top + 36. }.clamp(
-                    st::SELECTOR_TABS,
-                    height - 44. - st::SELECTOR_FOOTER,
-                )))
-                .left(px(left.clamp(7., (width - popup_width - 7.).max(7.))))
-                .h(px(44.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(rgb(self.color(0x101921)))
-                .bg(rgb(self.color(0x202b36)))
-                .flex()
-                .items_center()
-                .px(px(4.));
-            for id in choices {
-                row = row.child(
-                    div()
-                        .id(("selector-skin", usize::from(id)))
-                        .size(px(36.))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(emoji::element(id, 24.))
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            v.picker_choose_emoji(id);
-                            window.focus(&v.focus, cx);
-                            cx.notify();
-                        })),
-                );
-            }
-            panel = panel.child(row);
-        }
-        panel
+        div().w(px(width)).h(px(height)).child(page)
     }
-    fn picker_search_field(&self, cx: &mut Context<Self>) -> Div {
-        let text = if self.picker.query.is_empty() {
-            self.picker_label("search", "Search")
+    fn picker_search_field(&self, state: &State, cx: &mut Context<Self>) -> Div {
+        let text = if state.query.is_empty() {
+            state.label("search", "Search")
         } else {
-            self.picker.query.clone()
+            state.query.clone()
         };
-        let cursor = self.picker.cursor.min(self.picker.query.len());
-        let cursor = if self.picker.query.is_char_boundary(cursor) {
+        let cursor = state.cursor.min(state.query.len());
+        let cursor = if state.query.is_char_boundary(cursor) {
             cursor
         } else {
-            self.picker.query.len()
+            state.query.len()
         };
-        let prefix = self.picker.query[..cursor].to_owned();
-        let focused = self.picker.focused;
-        let selected = self.picker.select_all && focused;
-        let color = self.color(if self.picker.query.is_empty() {
+        let prefix = state.query[..cursor].to_owned();
+        let focused = state.focused;
+        let selected = state.select_all && focused;
+        let color = self.color(if state.query.is_empty() {
             0x708499
         } else {
             0xf5f5f5
@@ -378,7 +485,7 @@ impl Welcome {
                             .overflow_hidden()
                             .child(editor),
                     )
-                    .when(!self.picker.query.is_empty(), |d| {
+                    .when(!state.query.is_empty(), |d| {
                         d.child(
                             div()
                                 .id("selector-search-clear")
@@ -411,17 +518,18 @@ impl Welcome {
         &self,
         width: f32,
         height: f32,
+        state: &State,
         cx: &mut Context<Self>,
     ) -> (Div, Vec<(usize, f32)>) {
         let catalog = emoji::catalog();
         let columns = ((width - 11.) / st::SELECTOR_CELL).floor().max(1.) as usize;
         let cell = ((width - 11.) / columns as f32).floor();
         let row = cell - 2. * st::SELECTOR_ROW_SUB;
-        let visible = -f32::from(self.picker.scroll.offset().y);
+        let visible = -f32::from(state.scroll.offset().y);
         let mut groups = Vec::new();
-        if self.picker.query.is_empty() {
-            if !self.picker.recent.is_empty() {
-                groups.push((0, self.picker.recent.clone()));
+        if state.query.is_empty() {
+            if !state.recent.is_empty() {
+                groups.push((0, state.recent.clone()));
             }
             groups.extend(
                 catalog
@@ -431,8 +539,7 @@ impl Welcome {
                     .map(|(i, s)| (i + 1, s.clone())),
             );
         } else {
-            let mut found = self
-                .picker
+            let mut found = state
                 .snapshot
                 .as_ref()
                 .map(|s| {
@@ -442,7 +549,7 @@ impl Welcome {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            if let Some((id, _)) = catalog.find(&self.picker.query) {
+            if let Some((id, _)) = catalog.find(&state.query) {
                 if !found.contains(&id) {
                     found.insert(0, id);
                 }
@@ -476,13 +583,13 @@ impl Welcome {
                         .items_center()
                         .text_size(px(13.))
                         .text_color(rgb(self.color(0x708499)))
-                        .child(self.picker_label(titles[section].0, titles[section].1)),
+                        .child(state.label(titles[section].0, titles[section].1)),
                 );
             }
             y += st::SELECTOR_HEADER;
             for (index, id) in ids.iter().copied().enumerate() {
                 let id = if section > 0 && section < 8 {
-                    self.picker.preferred.get(&id).copied().unwrap_or(id)
+                    state.preferred.get(&id).copied().unwrap_or(id)
                 } else {
                     id
                 };
@@ -570,16 +677,22 @@ impl Welcome {
             headers,
         )
     }
-    fn picker_media_grid(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        let Some(snapshot) = &self.picker.snapshot else {
-            return self.picker_empty(true);
+    fn picker_media_grid(
+        &self,
+        width: f32,
+        height: f32,
+        state: &State,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(snapshot) = &state.snapshot else {
+            return self.picker_empty(true, state);
         };
-        let visible = -f32::from(self.picker.scroll.offset().y);
+        let visible = -f32::from(state.scroll.offset().y);
         let mut y = 0.;
         let mut children = Vec::new();
         let mut count = 0;
         for section in &snapshot.sections {
-            if self.picker.tab == 1 {
+            if state.tab == 1 {
                 let id = section.id;
                 let header = div()
                     .absolute()
@@ -609,7 +722,7 @@ impl Welcome {
                             .cursor_pointer()
                             .bg(rgb(self.color(0x2f6ea5)))
                             .text_color(rgb(0xffffff))
-                            .child(self.picker_label("add", "ADD"))
+                            .child(state.label("add", "ADD"))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.login
                                     .command(&format!("picker_install:{}|{id}", v.picker.epoch));
@@ -622,7 +735,7 @@ impl Welcome {
                 children.push(header);
                 y += st::SELECTOR_HEADER;
             }
-            let (cells, total) = if self.picker.tab == 2 {
+            let (cells, total) = if state.tab == 2 {
                 super::layout::gifs(&section.items, width)
             } else {
                 let (left, edge, columns) = sticker_cells(width);
@@ -647,7 +760,7 @@ impl Welcome {
                 }
                 let item = &section.items[cell.index];
                 let id = item.id;
-                let art = self.picker_asset_view(item, cell.width, cell.height, cx);
+                let art = self.picker_asset_view(item, cell.width, cell.height, state, cx);
                 let button = div()
                     .id(gpui::SharedString::from(format!(
                         "selector-document-{}-{id}",
@@ -688,13 +801,12 @@ impl Welcome {
             }
             y += total;
         }
-        if self.picker.tab == 2 && snapshot.more && !snapshot.loading && visible + height * 2. >= y
-        {
-            let mut requested = self.picker.more_requested.borrow_mut();
+        if state.tab == 2 && snapshot.more && !snapshot.loading && visible + height * 2. >= y {
+            let mut requested = state.more_requested.borrow_mut();
             if requested.is_none_or(|(last, at)| last != count || at.elapsed().as_secs_f32() > 5.) {
                 if let Some(sender) = self.login.native.as_ref().map(|b| b.artwork_requests()) {
                     if sender
-                        .try_send(format!("picker_more:{}\n", self.picker.epoch).into_bytes())
+                        .try_send(format!("picker_more:{}\n", state.epoch).into_bytes())
                         .is_ok()
                     {
                         *requested = Some((count, Instant::now()));
@@ -703,7 +815,7 @@ impl Welcome {
             }
         }
         if count == 0 {
-            return self.picker_empty(snapshot.loading);
+            return self.picker_empty(snapshot.loading, state);
         }
         div()
             .relative()
@@ -711,14 +823,14 @@ impl Welcome {
             .h(px(y.max(height)))
             .children(children)
     }
-    fn picker_empty(&self, loading: bool) -> Div {
+    fn picker_empty(&self, loading: bool, state: &State) -> Div {
         div()
             .w_full()
             .py(px(60.))
             .text_center()
             .text_size(px(13.))
             .text_color(rgb(self.color(0x708499)))
-            .child(self.picker_label(
+            .child(state.label(
                 if loading { "loading" } else { "empty" },
                 if loading {
                     "Loading…"
@@ -732,10 +844,11 @@ impl Welcome {
         item: &model::Item,
         width: f32,
         height: f32,
+        state: &State,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = item.id;
-        if let Some((kind, bytes)) = self.picker.assets.get(&id) {
+        if let Some((kind, bytes)) = state.assets.get(&id) {
             if *kind == 'e' {
                 return div()
                     .size(px(32.))
@@ -755,7 +868,7 @@ impl Welcome {
                     };
                     portalgram::media::Source::File(path)
                 };
-                let mut players = self.picker.players.borrow_mut();
+                let mut players = state.players.borrow_mut();
                 while players.len() >= 24
                     && !players.contains_key(&(id, width as u16, height as u16))
                 {
@@ -776,12 +889,12 @@ impl Welcome {
                     });
                 return div().w(px(width)).h(px(height)).child(player.clone());
             }
-            let edge = if self.picker.tab == 1 {
+            let edge = if state.tab == 1 {
                 width.min(height) - 8.
             } else {
                 width.max(height)
             };
-            let mut animations = self.picker.animations.borrow_mut();
+            let mut animations = state.animations.borrow_mut();
             while animations.len() >= 64 && !animations.contains_key(&(id, edge as u16)) {
                 animations.pop_first();
             }
@@ -801,8 +914,8 @@ impl Welcome {
             return div().size(px(edge)).child(view.clone());
         }
         let sender = self.login.native.as_ref().map(|b| b.artwork_requests());
-        let pending = self.picker.asset_requests.clone();
-        let epoch = self.picker.epoch;
+        let pending = state.asset_requests.clone();
+        let epoch = state.epoch;
         let placeholder = emoji::catalog()
             .find(&item.emoji)
             .map(|(id, _)| emoji::element(id, 24.));

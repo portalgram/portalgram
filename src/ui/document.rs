@@ -181,7 +181,14 @@ impl Welcome {
                     .child(self.message_info(message, false, window)),
             );
         } else {
-            body = body.child(self.media_caption(message, &file.caption, width, window));
+            body = body.child(self.media_caption(
+                message,
+                &file.caption,
+                width,
+                &message.custom_emoji,
+                window,
+                cx,
+            ));
         }
         body
     }

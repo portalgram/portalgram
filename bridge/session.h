@@ -115,6 +115,7 @@
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "portal_artwork.h"
 
+#include "portal_inline_assets.h"
 namespace PortalBridge {
 inline bool hasArtwork(not_null<HistoryItem*> item) {
     const auto media=item->media();
@@ -217,6 +218,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
     const auto preferences=std::make_shared<Preferences>(widget,controller);
     const auto search=std::make_shared<Search>(widget,controller,dialogs);
     const auto picker=std::make_shared<Picker>(controller);
+    const auto inlineAssets=std::make_shared<InlineAssets>(controller);
     const auto userProfile=std::make_shared<UserProfile>(widget,controller);
     const auto forms=std::make_shared<FormAdapter>();
     const auto artwork=std::make_shared<ArtworkAdapter>(controller);
@@ -245,6 +247,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
     listen(widget, "PG:SESSION", [=](const QByteArray &line) {
         if(search->handle(line)) return;
         if(picker->handle(line,*selected)) return;
+        if(inlineAssets->handle(line,*selected)) return;
         if(userProfile->handle(line,*selected)) return;
         if(line=="portal") { widget->window()->setWindowOpacity(0.0);publish("PG:ACTION_OK");return; }
         if(line=="illustration:play") {
@@ -877,6 +880,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
         const auto peer=controller->session().data().peerLoaded(DeserializePeerId(id));
         if(!peer) return;
         if(*selected) controller->session().sendProgressManager().cancelTyping(controller->session().data().history(*selected));
+        inlineAssets->clear();
         rounds->clear();
         artwork->clear();
         mediaSources->clear();
@@ -937,7 +941,9 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
             for (const auto id : *messageIds) {
                     const auto item=controller->session().data().message(id);
                     if (!item) continue;
-                    const auto content=item->notificationText();
+                    const auto original=item->originalText();
+                    const auto hasCustom=ranges::any_of(original.entities,[](const auto &entity){return entity.type()==EntityType::CustomEmoji;});
+                    const auto content=hasCustom?original:item->notificationText();
                     auto spoiler=false;
                     for (const auto &entity : content.entities) {
                         if (entity.type()==EntityType::Spoiler) spoiler=true;
@@ -1061,6 +1067,8 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
                     }
                     const auto epoch=playbackEpochs->find(item->fullId());
                     messages+='\t'+QByteArray::number(epoch==playbackEpochs->end() ? 0 : epoch->second);
+                    const auto inlineData=inlineAssets->allow(item);
+                    messages+='\t'+inlineData.first.toHex()+'\t'+QByteArray::number(inlineData.second)+'\t'+QByteArray::number(document?document->dimensions.width():0)+'\t'+QByteArray::number(document?document->dimensions.height():0);
                     messages += '\n';
             }
             if (messages != *previousHistory) {
@@ -1160,6 +1168,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
         }
         preferences->flush();
         picker->flush();
+        inlineAssets->flush();
         search->ready(*dialogsReady);
         search->flush([=](PeerData *peer) {return avatar(peer,46);});
         userProfile->flush(avatar);

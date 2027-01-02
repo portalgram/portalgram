@@ -9,6 +9,8 @@ license = "GPL-3.0-only WITH OpenSSL-exception"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+flate2 = { version = "1.2", default-features = false, features = ["rust_backend"] }
+serde_json = "1.0"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff", "pnm"] }

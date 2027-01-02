@@ -259,6 +259,7 @@ fn main() {
     .unwrap();
     let selector_style = block(&selector_source, "defaultEmojiPan");
     let values = [
+        ("STICKER_MAX", number(atom(&chat, "maxStickerSize"))),
         (
             "COMPOSER_EMOJI_LINE",
             number(atom(&selector_source, "historyEmojiCircleLine")),

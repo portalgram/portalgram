@@ -26,3 +26,5 @@ pub mod document;
 pub mod history_navigation;
 pub mod media;
 pub mod player;
+
+pub(crate) mod lottie;

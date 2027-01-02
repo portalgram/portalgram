@@ -1,151 +1,9 @@
 use gpui::{RenderImage, div, img, prelude::*, px};
-use std::{
-    cell::Cell,
-    ffi::c_void,
-    rc::Rc,
-    sync::{Arc, Mutex, OnceLock},
-    time::Instant,
-};
-type New = unsafe extern "C" fn(*const u8, usize, *const c_void, usize, i32) -> *mut c_void;
-struct Api {
-    new: New,
-    drop: unsafe extern "C" fn(*mut c_void),
-    info: unsafe extern "C" fn(*mut c_void, *mut usize, *mut usize, *mut f64, *mut usize) -> i32,
-    render: unsafe extern "C" fn(*mut c_void, usize, *mut u32, usize, usize, usize) -> i32,
-}
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
-    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-}
-impl Api {
-    fn load() -> Option<&'static Self> {
-        static API: OnceLock<Option<Api>> = OnceLock::new();
-        API.get_or_init(|| {
-            use std::os::windows::ffi::OsStrExt;
-            let path = std::env::current_exe()
-                .ok()?
-                .with_file_name("PortalLottie.dll");
-            let path = path
-                .as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect::<Vec<_>>();
-            let module = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x1100) };
-            if module.is_null() {
-                return None;
-            }
-            macro_rules! function {
-                ($name:literal,$ty:ty) => {{
-                    let pointer = unsafe { GetProcAddress(module, concat!($name, "\0").as_ptr()) };
-                    if pointer.is_null() {
-                        return None;
-                    }
-                    unsafe { std::mem::transmute::<*mut c_void, $ty>(pointer) }
-                }};
-            }
-            Some(Api {
-                new: function!("pg_lottie_new", New),
-                drop: function!("pg_lottie_drop", unsafe extern "C" fn(*mut c_void)),
-                info: function!(
-                    "pg_lottie_info",
-                    unsafe extern "C" fn(
-                        *mut c_void,
-                        *mut usize,
-                        *mut usize,
-                        *mut f64,
-                        *mut usize,
-                    ) -> i32
-                ),
-                render: function!(
-                    "pg_lottie_render",
-                    unsafe extern "C" fn(*mut c_void, usize, *mut u32, usize, usize, usize) -> i32
-                ),
-            })
-        })
-        .as_ref()
-    }
-}
-struct Renderer {
-    api: &'static Api,
-    handle: usize,
-    rate: f64,
-    frames: usize,
-    pixels: Vec<u32>,
-}
-impl Drop for Renderer {
-    fn drop(&mut self) {
-        unsafe { (self.api.drop)(self.handle as *mut c_void) }
-    }
-}
-impl Renderer {
-    fn new(json: &[u8]) -> Option<Self> {
-        if json.len() > 5 * 1024 * 1024 {
-            return None;
-        }
-        let api = Api::load()?;
-        let handle = unsafe { (api.new)(json.as_ptr(), json.len(), std::ptr::null(), 0, 0) };
-        if handle.is_null() {
-            return None;
-        }
-        let (mut width, mut height, mut rate, mut frames) = (0, 0, 0., 0);
-        if unsafe { (api.info)(handle, &mut width, &mut height, &mut rate, &mut frames) } == 0
-            || width == 0
-            || height == 0
-            || frames == 0
-            || !rate.is_finite()
-            || !(1. ..=240.).contains(&rate)
-        {
-            unsafe { (api.drop)(handle) };
-            return None;
-        }
-        Some(Self {
-            api,
-            handle: handle as usize,
-            rate,
-            frames,
-            pixels: Vec::new(),
-        })
-    }
-    fn frame(&mut self, elapsed: f64, edge: u32) -> Option<image::RgbaImage> {
-        if !(1..=768).contains(&edge) {
-            return None;
-        }
-        let frame = ((elapsed * self.rate).floor() as usize) % self.frames;
-        self.pixels.resize((edge * edge) as usize, 0);
-        self.pixels.fill(0);
-        if unsafe {
-            (self.api.render)(
-                self.handle as *mut c_void,
-                frame,
-                self.pixels.as_mut_ptr(),
-                edge as usize,
-                edge as usize,
-                edge as usize * 4,
-            )
-        } == 0
-        {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity((edge * edge * 4) as usize);
-        for value in &self.pixels {
-            let [b, g, r, a] = value.to_le_bytes();
-            let unpremultiply = |v: u8| {
-                if a == 0 {
-                    0
-                } else {
-                    ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
-                }
-            };
-            bytes.extend_from_slice(&[unpremultiply(b), unpremultiply(g), unpremultiply(r), a]);
-        }
-        image::RgbaImage::from_raw(edge, edge, bytes)
-    }
-}
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Instant};
 pub(crate) struct Animation {
     data: Arc<[u8]>,
     kind: char,
-    renderer: Arc<Mutex<Option<Renderer>>>,
+    player: Option<crate::ui::lottie::Player>,
     frame: Option<Arc<RenderImage>>,
     started: Instant,
     pending: bool,
@@ -173,7 +31,7 @@ impl Animation {
         Self {
             data,
             kind,
-            renderer: Arc::new(Mutex::new(None)),
+            player: None,
             frame: None,
             started: Instant::now(),
             pending: false,
@@ -203,60 +61,53 @@ impl gpui::Render for Animation {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        if self.visible.get()
-            && self.paused.is_none()
-            && !self.pending
-            && !self.failed
-            && (self.kind == 'j' || self.frame.is_none())
-        {
+        let edge = (self.edge * window.scale_factor()).round().clamp(1., 768.) as u32;
+        if self.kind == 'j' {
+            if self.visible.get() && self.paused.is_none() && !self.failed {
+                let player = self
+                    .player
+                    .get_or_insert_with(|| crate::ui::lottie::Player::new(self.data.clone(), edge));
+                player.tick(self.started.elapsed().as_secs_f64(), edge);
+                if let Some(pixels) = player.take() {
+                    if let Some(old) =
+                        self.frame
+                            .replace(Arc::new(RenderImage::new([image::Frame::new(
+                                (*pixels).clone(),
+                            )])))
+                    {
+                        cx.drop_image(old, None);
+                    }
+                }
+                self.failed = player.failed();
+            }
+        } else if self.visible.get() && !self.pending && !self.failed && self.frame.is_none() {
             self.pending = true;
-            let (renderer, data, kind, started, edge) = (
-                self.renderer.clone(),
-                self.data.clone(),
-                self.kind,
-                self.started,
-                (self.edge * window.scale_factor()).round().clamp(1., 768.) as u32,
-            );
+            let data = self.data.clone();
             cx.spawn(async move |entity, cx| {
                 let pixels = cx
                     .background_executor()
                     .spawn(async move {
-                        if kind == 'j' {
-                            let mut renderer = renderer.lock().ok()?;
-                            if renderer.is_none() {
-                                *renderer = Renderer::new(&data);
-                            }
-                            renderer
-                                .as_mut()?
-                                .frame(started.elapsed().as_secs_f64(), edge)
-                        } else {
-                            let mut reader = image::ImageReader::new(std::io::Cursor::new(&*data))
-                                .with_guessed_format()
-                                .ok()?;
-                            let mut limits = image::Limits::default();
-                            limits.max_image_width = Some(1024);
-                            limits.max_image_height = Some(1024);
-                            limits.max_alloc = Some(16 * 1024 * 1024);
-                            reader.limits(limits);
-                            let mut pixels = reader.decode().ok()?.into_rgba8();
-                            for pixel in pixels.pixels_mut() {
-                                pixel.0.swap(0, 2);
-                            }
-                            Some(pixels)
+                        let mut reader = image::ImageReader::new(std::io::Cursor::new(&*data))
+                            .with_guessed_format()
+                            .ok()?;
+                        let mut limits = image::Limits::default();
+                        limits.max_image_width = Some(1024);
+                        limits.max_image_height = Some(1024);
+                        limits.max_alloc = Some(16 * 1024 * 1024);
+                        reader.limits(limits);
+                        let mut pixels = reader.decode().ok()?.into_rgba8();
+                        for pixel in pixels.pixels_mut() {
+                            pixel.0.swap(0, 2);
                         }
+                        Some(pixels)
                     })
                     .await;
-                let _ = entity.update(cx, |view, cx| {
-                    view.pending = false;
+                let _ = entity.update(cx, |v, cx| {
+                    v.pending = false;
                     if let Some(pixels) = pixels {
-                        if let Some(old) = view
-                            .frame
-                            .replace(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
-                        {
-                            cx.drop_image(old, None);
-                        }
+                        v.frame = Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])));
                     } else {
-                        view.failed = true;
+                        v.failed = true;
                     }
                     cx.notify();
                 });

@@ -111,3 +111,8 @@ $pickerTarget=Join-Path $root 'portal_picker.h'
 $pickerChanged=!(Test-Path $pickerTarget) -or ((Get-FileHash "$PSScriptRoot/picker.h").Hash -ne (Get-FileHash $pickerTarget -ErrorAction SilentlyContinue).Hash)
 Copy-Item "$PSScriptRoot/picker.h" $pickerTarget -Force
 if($pickerChanged){(Get-Item (Join-Path $root 'mainwidget.cpp')).LastWriteTime=Get-Date}
+
+$inlineTarget=Join-Path $root 'portal_inline_assets.h'
+$inlineChanged=!(Test-Path $inlineTarget) -or ((Get-FileHash "$PSScriptRoot/inline_assets.h").Hash -ne (Get-FileHash $inlineTarget -ErrorAction SilentlyContinue).Hash)
+Copy-Item "$PSScriptRoot/inline_assets.h" $inlineTarget -Force
+if($inlineChanged){(Get-Item (Join-Path $root 'mainwidget.cpp')).LastWriteTime=Get-Date}

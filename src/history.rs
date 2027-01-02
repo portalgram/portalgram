@@ -11,6 +11,9 @@ pub struct ReplyPreview {
 }
 
 pub struct Message {
+    pub custom_emoji: Vec<crate::inline_assets::Span>,
+    pub tgs: u64,
+    pub tgs_size: (u32, u32),
     pub document: Option<portalgram::media::document::Document>,
     pub playback_epoch: u64,
     pub media: Option<portalgram::media::Attachment>,
@@ -40,7 +43,10 @@ pub fn decode(data: &str) -> Option<(u64, Vec<Message>)> {
     let messages = lines
         .map(|line| {
             let mut f = line.split('\t');
-            Some(Message {
+            let mut message = Message {
+                custom_emoji: Vec::new(),
+                tgs: 0,
+                tgs_size: (0, 0),
                 id: f.next()?.parse().ok()?,
                 out: f.next()? == "1",
                 time: String::from_utf8(unhex(f.next()?)?).ok()?,
@@ -140,7 +146,15 @@ pub fn decode(data: &str) -> Option<(u64, Vec<Message>)> {
                     None
                 },
                 playback_epoch: f.next().and_then(|value| value.parse().ok()).unwrap_or(0),
-            })
+            };
+            message.custom_emoji =
+                crate::inline_assets::spans(&message.text, f.next().unwrap_or(""));
+            message.tgs = f.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            message.tgs_size = (
+                f.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+                f.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+            );
+            Some(message)
         })
         .collect::<Option<Vec<_>>>()?;
     Some((peer, messages))
@@ -179,6 +193,88 @@ impl Welcome {
                 && next.is_some_and(|n| {
                     crate::ui::bubble::attached(message.group.as_ref(), n.group.as_ref())
                 });
+            if message.tgs != 0 {
+                let id = message.id;
+                let edge =
+                    (self.viewport_width - self.content_left() - self.picker_reserved() - 32.)
+                        .clamp(64., crate::ui::metrics::STICKER_MAX);
+                if crate::inline_assets::tgs_ready(message.tgs, edge, window, cx) {
+                    let (w, h) = message.tgs_size;
+                    let scale = edge / (w.max(h).max(1) as f32);
+                    let (width, height) = if w > 0 && h > 0 {
+                        (w as f32 * scale, h as f32 * scale)
+                    } else {
+                        (edge, edge)
+                    };
+                    let mut body = div()
+                        .id(("tgs-file", message.id as u64))
+                        .relative()
+                        .w(px(width))
+                        .flex()
+                        .flex_col()
+                        .when_some(message.reply.as_ref(), |body, reply| {
+                            let target = reply.id;
+                            body.child(self.reply_preview(reply, width).cursor_pointer().on_click(
+                                cx.listener(move |v, _, _, cx| {
+                                    v.jump_to_reply(target);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .child(crate::inline_assets::element_rect(
+                            message.tgs,
+                            None,
+                            width,
+                            height,
+                            cx,
+                        ));
+
+                    if let Some(document) = &message.document {
+                        if !document.caption.is_empty() {
+                            body = body.child(
+                                crate::ui::text::Layout::with_custom(
+                                    &document.caption,
+                                    edge,
+                                    13.,
+                                    self.color(0xf5f5f5),
+                                    18.,
+                                    &message.custom_emoji,
+                                    window,
+                                )
+                                .render_custom(18., cx),
+                            );
+                        }
+                    }
+                    let body = body
+                        .child(
+                            div()
+                                .h(px(22.))
+                                .flex()
+                                .justify_end()
+                                .child(self.message_info(message, true, window)),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |v, event: &gpui::MouseDownEvent, _, cx| {
+                                v.open_message_context(id, event.position);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        );
+                    messages = messages.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_shrink_0()
+                            .mt(px(6.))
+                            .mb(px(2.))
+                            .when(message.out, |d| d.justify_end())
+                            .child(self.message_anchor(vec![message.id], body)),
+                    );
+                    continue;
+                }
+            }
             if message.artwork {
                 messages =
                     messages.child(
@@ -289,6 +385,7 @@ impl Welcome {
                 } else {
                     0.
                 },
+                &message.custom_emoji,
                 window,
             );
             let reply_height = message
@@ -393,15 +490,16 @@ impl Welcome {
                         cx,
                     )
                 } else {
-                    crate::ui::text::Layout::new(
+                    crate::ui::text::Layout::with_custom(
                         if hidden { "Spoiler" } else { &message.text },
                         bubble_width - 22.,
                         crate::ui::metrics::FONT_SIZE,
                         self.color(if message.out { 0xf5f5f6 } else { 0xf5f5f7 }),
                         crate::ui::text::LINE_HEIGHT,
+                        if hidden { &[] } else { &message.custom_emoji },
                         window,
                     )
-                    .render(crate::ui::text::LINE_HEIGHT)
+                    .render_custom(crate::ui::text::LINE_HEIGHT, cx)
                 })
                 .child(
                     div()
@@ -782,5 +880,57 @@ mod tests {
         assert!(messages[0].spoiler);
         assert_eq!(messages[0].text, text);
         assert!(super::decode("gg").is_none());
+    }
+}
+
+#[cfg(test)]
+mod inline_tests {
+    fn hex(text: &str) -> String {
+        text.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+    #[test]
+    fn history_preserves_custom_emoji_and_tgs_metadata_without_breaking_old_rows() {
+        let fields = vec![
+            "7".into(),
+            "1".into(),
+            hex("12:34"),
+            hex("a😀"),
+            "0".into(),
+            "0".into(),
+            "1700000000".into(),
+            "42".into(),
+            "0".into(),
+            "1".into(),
+            "1".into(),
+            "0".into(),
+            "0".into(),
+            "3".into(),
+            String::new(),
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            hex("1,2,9007199254740993;"),
+            "88".into(),
+            "512".into(),
+            "256".into(),
+        ];
+        let (_, messages) = super::decode(&hex(&format!("42\n{}\n", fields.join("\t")))).unwrap();
+        assert_eq!(messages[0].custom_emoji[0].document, 9007199254740993);
+        assert_eq!(
+            (
+                messages[0].custom_emoji[0].start,
+                messages[0].custom_emoji[0].end
+            ),
+            (1, 5)
+        );
+        assert_eq!((messages[0].tgs, messages[0].tgs_size), (88, (512, 256)));
+        let (_, old) = super::decode(&hex(&format!("42\n{}\n", fields[..23].join("\t")))).unwrap();
+        assert!(old[0].custom_emoji.is_empty());
+        assert_eq!(old[0].tgs, 0);
     }
 }

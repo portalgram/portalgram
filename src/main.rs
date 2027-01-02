@@ -9,6 +9,7 @@ mod emoji;
 mod folders;
 mod form;
 mod history;
+mod inline_assets;
 mod login;
 mod menu;
 mod picker;
@@ -253,6 +254,7 @@ impl Render for Welcome {
         self.profile.tick();
         self.sync_search();
         self.sync_picker();
+        self.sync_inline_assets(cx);
         self.profile.sync(self.login.user_profile.as_ref());
         self.sync_profile_gifts();
         self.sync_profile_playlist();

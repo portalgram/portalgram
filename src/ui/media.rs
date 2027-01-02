@@ -286,14 +286,17 @@ impl Welcome {
         message: &Message,
         text: &str,
         width: f32,
+        custom: &[crate::inline_assets::Span],
         window: &Window,
+        cx: &mut Context<Self>,
     ) -> Div {
-        let layout = Layout::new(
+        let layout = Layout::with_custom(
             text,
             width - 22.,
             st::FONT_SIZE,
             self.color(0xffffff),
             18.,
+            custom,
             window,
         );
         let info = Layout::new(&message.time, width, st::FONT_SIZE, 0xffffff, 18., window).width
@@ -319,7 +322,7 @@ impl Welcome {
                     .absolute()
                     .left(px(11.))
                     .top(px(6.))
-                    .child(layout.render(18.)),
+                    .child(layout.render_custom(18., cx)),
             )
             .child(
                 div()
@@ -537,7 +540,24 @@ impl Welcome {
             .bg(rgb(self.color(if last.out { 0x2b5278 } else { 0x182533 })))
             .child(content);
         if !caption.is_empty() {
-            body = body.child(self.media_caption(last, caption, width, window));
+            body = body.child(
+                self.media_caption(
+                    last,
+                    caption,
+                    width,
+                    messages
+                        .iter()
+                        .find(|m| {
+                            m.media
+                                .as_ref()
+                                .is_some_and(|media| !media.caption.is_empty())
+                        })
+                        .map(|m| m.custom_emoji.as_slice())
+                        .unwrap_or(&[]),
+                    window,
+                    cx,
+                ),
+            );
         }
         body
     }
@@ -754,7 +774,14 @@ impl Welcome {
                 }),
             );
         if !media.caption.is_empty() {
-            body = body.child(self.media_caption(message, &media.caption, geometry.width, window));
+            body = body.child(self.media_caption(
+                message,
+                &media.caption,
+                geometry.width,
+                &message.custom_emoji,
+                window,
+                cx,
+            ));
         }
         div().flex_shrink_0().child(body)
     }

@@ -3439,10 +3439,12 @@ name = "portalgram"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "flate2",
  "gpui",
  "gpui_platform",
  "image",
  "resvg",
+ "serde_json",
  "windows 0.62.2",
 ]
 

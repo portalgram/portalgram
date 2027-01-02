@@ -8,12 +8,14 @@ pub struct Item {
     pub locked: bool,
     pub emoji: String,
 }
+#[derive(Clone)]
 pub struct Section {
     pub id: u64,
     pub title: String,
     pub installed: bool,
     pub items: Vec<Item>,
 }
+#[derive(Clone)]
 pub struct Snapshot {
     pub epoch: u64,
     pub tab: u8,

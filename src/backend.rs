@@ -66,6 +66,7 @@ fn decode_round(data: &str) -> Option<image::RgbaImage> {
 }
 
 pub enum Event {
+    InlineAsset(String),
     Picker(String),
     PickerAsset(String),
     PickerSent(String),
@@ -191,6 +192,7 @@ fn parse(line: &str) -> Option<Event> {
         }
     }
     Some(match line {
+        _ if line.starts_with("PG:INLINE_ASSET:") => Event::InlineAsset(line[16..].to_owned()),
         _ if line.starts_with("PG:SEARCH_OPTION:") => Event::SearchOption(line[17..].to_owned()),
         _ if line.starts_with("PG:PICKER_SENT:") => Event::PickerSent(line[15..].to_owned()),
         _ if line.starts_with("PG:PICKER_ASSET:") => Event::PickerAsset(line[16..].to_owned()),
