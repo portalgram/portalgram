@@ -73,7 +73,7 @@ impl Sprite {
             .is_ascii_uppercase()
             .then_some(color.unwrap_or(0xffffff));
         let source = match kind.to_ascii_lowercase() {
-            'j' => Source::Lottie(crate::ui::lottie::Player::new(data, edge)),
+            'j' => Source::Lottie(crate::ui::lottie::Player::colored(data, edge, tint)),
             'v' => Source::Video(portalgram::media::playback::Player::new(
                 portalgram::media::Source::Bytes(data),
                 true,
@@ -112,12 +112,18 @@ impl Sprite {
         }
     }
     fn poll(&mut self, edge: u32, cx: &mut App) {
-        let pixels = match &self.source {
-            Source::Lottie(player) => {
-                player.tick(self.started.elapsed().as_secs_f64(), edge);
-                self.failed = player.failed();
-                player.take().map(|p| (*p).clone())
+        if let Source::Lottie(player) = &self.source {
+            player.tick(self.started.elapsed().as_secs_f64(), edge);
+            self.failed = player.failed();
+            if let Some(frame) = player.take() {
+                if let Some(old) = self.frame.replace(frame) {
+                    cx.drop_image(old, None);
+                }
             }
+            return;
+        }
+        let pixels = match &self.source {
+            Source::Lottie(_) => unreachable!(),
             Source::Video(player) => {
                 self.failed = player.status().error.is_some();
                 player.take_frame().map(|f| f.pixels)

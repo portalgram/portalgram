@@ -1,3 +1,4 @@
+use gpui::RenderImage;
 use std::{
     collections::BTreeMap,
     ffi::c_void,
@@ -148,7 +149,7 @@ impl Renderer {
             pixels: Vec::new(),
         })
     }
-    fn frame(&mut self, frame: usize, edge: u32) -> Option<image::RgbaImage> {
+    fn frame(&mut self, frame: usize, edge: u32, color: Option<u32>) -> Option<image::RgbaImage> {
         if !(1..=768).contains(&edge) {
             return None;
         }
@@ -167,17 +168,24 @@ impl Renderer {
         {
             return None;
         }
-        let mut bytes = Vec::with_capacity((edge * edge * 4) as usize);
-        for value in &self.pixels {
+        let table = unpremultiply_table();
+        let mut bytes = vec![0; (edge * edge * 4) as usize];
+        for (pixel, value) in bytes.chunks_exact_mut(4).zip(&self.pixels) {
             let [b, g, r, a] = value.to_le_bytes();
-            let unpremultiply = |v: u8| {
-                if a == 255 {
-                    v
-                } else {
-                    unpremultiply_table()[usize::from(a) * 256 + usize::from(v)]
-                }
+            let channels = if let Some(color) = color {
+                [color as u8, (color >> 8) as u8, (color >> 16) as u8, a]
+            } else if a == 255 {
+                [b, g, r, a]
+            } else {
+                let base = usize::from(a) * 256;
+                [
+                    table[base + usize::from(b)],
+                    table[base + usize::from(g)],
+                    table[base + usize::from(r)],
+                    a,
+                ]
             };
-            bytes.extend_from_slice(&[unpremultiply(b), unpremultiply(g), unpremultiply(r), a]);
+            pixel.copy_from_slice(&channels);
         }
         image::RgbaImage::from_raw(edge, edge, bytes)
     }
@@ -205,6 +213,30 @@ pub(crate) fn frame_index(elapsed: f64, rate: f64, count: usize) -> usize {
     }
     ((elapsed * rate).floor() as usize) % count
 }
+fn latest_prepared(
+    sequence: usize,
+    count: usize,
+    available: impl Iterator<Item = usize>,
+    previous: Option<usize>,
+) -> Option<(usize, usize)> {
+    if count == 0 {
+        return None;
+    }
+    let target = sequence % count;
+    available
+        .filter_map(|index| {
+            let distance = if index <= target {
+                target - index
+            } else {
+                count - (index - target)
+            };
+            let at = sequence.checked_sub(distance)?;
+            previous
+                .is_none_or(|previous| at > previous)
+                .then_some((index, at))
+        })
+        .max_by_key(|(_, at)| *at)
+}
 struct Control {
     active_until: Instant,
     sampled: Instant,
@@ -212,9 +244,10 @@ struct Control {
     edge: u32,
     rate: f64,
     count: usize,
-    prepared: BTreeMap<(usize, u32), (u64, Arc<image::RgbaImage>)>,
+    prepared: BTreeMap<(usize, u32), (u64, Arc<RenderImage>)>,
     clock: u64,
     presented: Option<(usize, u32)>,
+    presented_sequence: Option<usize>,
     failed: bool,
 }
 struct Shared {
@@ -234,6 +267,9 @@ impl Drop for Player {
 }
 impl Player {
     pub(crate) fn new(data: Arc<[u8]>, edge: u32) -> Self {
+        Self::colored(data, edge, None)
+    }
+    pub(crate) fn colored(data: Arc<[u8]>, edge: u32, color: Option<u32>) -> Self {
         let now = Instant::now();
         let shared = Arc::new(Shared {
             state: Mutex::new(Control {
@@ -246,6 +282,7 @@ impl Player {
                 prepared: BTreeMap::new(),
                 clock: 0,
                 presented: None,
+                presented_sequence: None,
                 failed: false,
             }),
             wake: Condvar::new(),
@@ -299,7 +336,11 @@ impl Player {
                             state.edge,
                         )
                     };
+                    let began = Instant::now();
                     for ahead in 0..=2 {
+                        if ahead > 0 && began.elapsed().as_secs_f64() >= 1. / renderer.rate {
+                            break;
+                        }
                         let key = (
                             frame_index(
                                 elapsed + (ahead as f64) / renderer.rate,
@@ -322,7 +363,9 @@ impl Player {
                         if cached {
                             continue;
                         }
-                        let pixels = renderer.frame(key.0, edge).map(Arc::new);
+                        let pixels = renderer
+                            .frame(key.0, edge, color)
+                            .map(|pixels| Arc::new(RenderImage::new([image::Frame::new(pixels)])));
                         let mut state = worker.state.lock().unwrap();
                         if state.edge != edge {
                             continue;
@@ -372,6 +415,7 @@ impl Player {
         if state.edge != edge {
             state.prepared.clear();
             state.presented = None;
+            state.presented_sequence = None;
         }
         state.sampled = now;
         state.elapsed = elapsed;
@@ -381,16 +425,34 @@ impl Player {
             self.shared.wake.notify_one();
         }
     }
-    pub(crate) fn take(&self) -> Option<Arc<image::RgbaImage>> {
+    pub(crate) fn take(&self) -> Option<Arc<RenderImage>> {
         let mut state = self.shared.state.lock().unwrap();
-        let key = (
-            frame_index(
-                state.elapsed + state.sampled.elapsed().as_secs_f64(),
-                state.rate,
+        let elapsed = state.elapsed + state.sampled.elapsed().as_secs_f64();
+        let sequence = (elapsed * state.rate).max(0.).floor() as usize;
+        if state.count == 0
+            || state
+                .presented_sequence
+                .is_some_and(|last| last >= sequence)
+        {
+            return None;
+        }
+        let target = sequence % state.count;
+        let (index, sequence) = if state.prepared.contains_key(&(target, state.edge)) {
+            (target, sequence)
+        } else {
+            latest_prepared(
+                sequence,
                 state.count,
-            ),
-            state.edge,
-        );
+                state
+                    .prepared
+                    .keys()
+                    .filter(|(_, edge)| *edge == state.edge)
+                    .map(|(index, _)| *index),
+                state.presented_sequence,
+            )?
+        };
+        let key = (index, state.edge);
+        state.presented_sequence = Some(sequence);
         if state.presented == Some(key) {
             return None;
         }
@@ -445,6 +507,27 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(shared.upgrade().is_none());
+    }
+
+    #[test]
+    fn late_frames_never_rewind_or_show_prefetched_frames_early() {
+        assert_eq!(
+            super::latest_prepared(10, 120, [7, 9, 11].into_iter(), Some(8)),
+            Some((9, 9))
+        );
+        assert_eq!(
+            super::latest_prepared(10, 120, [7, 9, 11].into_iter(), Some(9)),
+            None
+        );
+        assert_eq!(
+            super::latest_prepared(121, 120, [119, 0, 2].into_iter(), Some(118)),
+            Some((0, 120))
+        );
+        assert_eq!(
+            super::latest_prepared(0, 120, [1, 2].into_iter(), None),
+            None
+        );
+        assert_eq!(super::latest_prepared(10, 0, [0].into_iter(), None), None);
     }
 
     #[test]

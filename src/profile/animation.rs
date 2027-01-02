@@ -8,7 +8,7 @@ pub(crate) struct Animation {
     started: Instant,
     pending: bool,
     failed: bool,
-    visible: Rc<Cell<bool>>,
+    visible: Rc<Cell<Instant>>,
     scheduled: Rc<Cell<bool>>,
     edge: f32,
     paused: Option<Instant>,
@@ -36,7 +36,7 @@ impl Animation {
             started: Instant::now(),
             pending: false,
             failed: false,
-            visible: Rc::new(Cell::new(false)),
+            visible: Rc::new(Cell::new(Instant::now())),
             scheduled: Rc::new(Cell::new(false)),
             edge,
             paused: None,
@@ -63,24 +63,23 @@ impl gpui::Render for Animation {
     ) -> impl IntoElement {
         let edge = (self.edge * window.scale_factor()).round().clamp(1., 768.) as u32;
         if self.kind == 'j' {
-            if self.visible.get() && self.paused.is_none() && !self.failed {
+            if self.visible.get() > Instant::now() && self.paused.is_none() && !self.failed {
                 let player = self
                     .player
                     .get_or_insert_with(|| crate::ui::lottie::Player::new(self.data.clone(), edge));
                 player.tick(self.started.elapsed().as_secs_f64(), edge);
-                if let Some(pixels) = player.take() {
-                    if let Some(old) =
-                        self.frame
-                            .replace(Arc::new(RenderImage::new([image::Frame::new(
-                                (*pixels).clone(),
-                            )])))
-                    {
+                if let Some(frame) = player.take() {
+                    if let Some(old) = self.frame.replace(frame) {
                         cx.drop_image(old, None);
                     }
                 }
                 self.failed = player.failed();
             }
-        } else if self.visible.get() && !self.pending && !self.failed && self.frame.is_none() {
+        } else if self.visible.get() > Instant::now()
+            && !self.pending
+            && !self.failed
+            && self.frame.is_none()
+        {
             self.pending = true;
             let data = self.data.clone();
             cx.spawn(async move |entity, cx| {
@@ -130,16 +129,17 @@ impl gpui::Render for Animation {
             gpui::canvas(
                 move |bounds, window, _| {
                     let intersection = bounds.intersect(&window.content_mask().bounds);
-                    measured
-                        .set(intersection.size.width > px(0.) && intersection.size.height > px(0.));
+                    if intersection.size.width > px(0.) && intersection.size.height > px(0.) {
+                        measured.set(Instant::now() + std::time::Duration::from_millis(100));
+                    }
                 },
                 move |_, _, window, _| {
-                    if visible.get() && !scheduled.replace(true) {
+                    if visible.get() > Instant::now() && !scheduled.replace(true) {
                         let scheduled = scheduled.clone();
                         window.on_next_frame(move |_, cx| {
                             scheduled.set(false);
                             let _ = entity.update(cx, |view, cx| {
-                                if view.visible.get()
+                                if view.visible.get() > Instant::now()
                                     && (moving || view.frame.is_none())
                                     && !view.failed
                                 {
