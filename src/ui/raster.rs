@@ -10,7 +10,9 @@ pub struct Monochrome {
 
 impl Monochrome {
     pub fn decode(bytes: &[u8]) -> Self {
-        let pixels = image::load_from_memory(bytes).unwrap().into_rgba8();
+        Self::from_pixels(image::load_from_memory(bytes).unwrap().into_rgba8())
+    }
+    pub(crate) fn from_pixels(pixels: image::RgbaImage) -> Self {
         Self {
             original: Arc::new(image::ImageBuffer::from_fn(
                 pixels.width(),

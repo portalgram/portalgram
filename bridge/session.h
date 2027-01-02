@@ -801,10 +801,10 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
             else if(action=="profile") controller->showSection(Info::Stories::MakeMyProfile(controller->session().user()));
             return;
         }
-        if(preferences->handle(line,[=](QString text,Fn<void()> action) {
+        if(preferences->handle(line,[=](QString text,QString title,QString link,QByteArray command,Fn<void()> action) {
             *confirmAction=crl::guard(widget,std::move(action));
             const auto token=++*confirmSerial;
-            const auto model=text.toUtf8().toHex()+'\t'+tr::lng_box_ok(tr::now).toUtf8().toHex()+'\t'+tr::lng_cancel(tr::now).toUtf8().toHex();
+            const auto model=text.toUtf8().toHex()+'\t'+tr::lng_box_ok(tr::now).toUtf8().toHex()+"\t\t"+title.toUtf8().toHex()+'\t'+link.toUtf8().toHex()+'\t'+command.toHex();
             publish("PG:CONFIRM:"+QByteArray::number(token)+'|'+model.toHex());
         })) return;
         if(line.startsWith("settings:")) {
@@ -1169,7 +1169,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
             }
             *previousPalette=palette;publish("PG:PALETTE:"+palette);
         }
-        preferences->flush();
+        preferences->flush(avatar);
         picker->flush();
         stickerPack->flush();
         inlineAssets->flush();

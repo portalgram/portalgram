@@ -12,6 +12,62 @@ impl Welcome {
             &self.login.preferences
         };
         for (index, row) in rows.iter().enumerate() {
+            if matches!(row.kind, Kind::Meta | Kind::Check) {
+                continue;
+            }
+            if row.kind == Kind::Sample {
+                body = body.child(self.notification_sample(cx));
+                continue;
+            }
+            if row.kind == Kind::Position {
+                body = body.child(self.notification_position(row, cx));
+                continue;
+            }
+            if row.kind == Kind::Account {
+                if index > 0 && rows[index - 1].kind == Kind::Account {
+                    continue;
+                }
+                let p = self.settings.notification_accounts_progress();
+                let accounts = rows
+                    .iter()
+                    .filter(|r| r.kind == Kind::Account)
+                    .collect::<Vec<_>>();
+                let mut group = div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .h(px(st::NOTIFY_ACCOUNT_HEIGHT * accounts.len() as f32 * p))
+                    .flex_shrink_0()
+                    .overflow_hidden();
+                if p > 0. {
+                    for account in accounts {
+                        group = group.child(self.notification_account(account, cx).flex_shrink_0());
+                    }
+                }
+                body = body.child(
+                    group.child(
+                        gpui::canvas(
+                            move |_, _, _| (),
+                            move |_, _, window, _| {
+                                if p > 0. && p < 1. {
+                                    window.on_next_frame(|w, _| w.refresh());
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+                );
+                continue;
+            }
+            if row.kind == Kind::Radio {
+                body = body.child(self.notification_radio(row, cx));
+                continue;
+            }
+            if row.kind == Kind::Count {
+                body = body.child(self.notification_count(row, cx));
+                continue;
+            }
             if row.kind == Kind::Heading {
                 if index > 0 {
                     body = body.child(super::divider(self.color(0x101921)));
@@ -57,23 +113,35 @@ impl Welcome {
             if let Some(icon) = self.icons.kit.get(row.icon.as_str()) {
                 item = item.child(icon.render().flex_shrink_0());
             }
-            item = item.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .text_size(px(13.))
-                    .line_height(px(20.))
-                    .child(div().child(row.title.clone()))
-                    .when(!row.details.is_empty(), |label| {
-                        label.child(
-                            div()
-                                .text_color(rgb(self.color(0x708499)))
-                                .child(row.details.clone()),
-                        )
-                    }),
-            );
+            if row.kind == Kind::Slider {
+                item = item.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_between()
+                        .text_size(px(13.))
+                        .child(row.title.clone())
+                        .child(format!("{}%", row.value)),
+                );
+            } else {
+                item = item.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .child(div().child(row.title.clone()))
+                        .when(!row.details.is_empty(), |label| {
+                            label.child(
+                                div()
+                                    .text_color(rgb(self.color(0x708499)))
+                                    .child(row.details.clone()),
+                            )
+                        }),
+                );
+            }
             if toggle {
                 let action = id.clone();
                 let hovered = id.clone();
@@ -164,14 +232,14 @@ impl Welcome {
                                 div()
                                     .absolute()
                                     .top(px(7.))
-                                    .w(gpui::relative(value as f32 / 100.))
+                                    .w(gpui::relative((value.max(1) - 1) as f32 / 99.))
                                     .h(px(2.))
                                     .bg(rgb(self.color(0x5288c1))),
                             )
                             .child(
                                 div()
                                     .absolute()
-                                    .left(gpui::relative(value as f32 / 100.))
+                                    .left(gpui::relative((value.max(1) - 1) as f32 / 99.))
                                     .size(px(12.))
                                     .rounded_full()
                                     .bg(rgb(self.color(0x5288c1))),
@@ -249,6 +317,14 @@ impl Welcome {
                         if enabled {
                             if kind == Kind::Toggle {
                                 view.change_preference(&id, 1 - value);
+                            } else if kind == Kind::Select {
+                                if let Some(options) = options.clone() {
+                                    view.settings.choice = Some(super::choice::Choice::new(
+                                        id.clone(),
+                                        value,
+                                        options,
+                                    ));
+                                }
                             } else if kind == Kind::Choice {
                                 if value == 0 {
                                     view.change_preference(&id, 2);
@@ -260,7 +336,9 @@ impl Welcome {
                                     ));
                                 }
                             } else if kind == Kind::Split {
-                                if id == "reactions" {
+                                if id == "accounts" {
+                                    view.settings.toggle_notification_accounts();
+                                } else if id == "reactions" {
                                     view.settings.navigate(Page::Reactions, false);
                                 } else {
                                     view.login.command(&format!("preferences:open:{id}"));
@@ -281,11 +359,31 @@ impl Welcome {
             Page::Reactions => &mut self.login.reaction_preferences,
             _ => return,
         };
+        if id.starts_with("monitor:") {
+            for row in rows.iter_mut().filter(|r| r.id.starts_with("monitor:")) {
+                row.set(if row.id == id { 1 } else { 0 });
+            }
+            self.login.command(&format!("preferences:set:{id}|1"));
+            return;
+        }
+        if id == "name" && value == 0 {
+            if let Some(row) = rows.iter_mut().find(|r| r.id == "preview") {
+                row.set(0);
+            }
+        }
+        if id == "preview" && value == 1 {
+            if let Some(row) = rows.iter_mut().find(|r| r.id == "name") {
+                row.set(1);
+            }
+        }
+        let wait_for_confirmation = super::preferences::requires_confirmation(rows, id);
         if let Some(row) = rows.iter_mut().find(|row| row.id == id && row.enabled) {
             if row.value == value {
                 return;
             }
-            row.set(value);
+            if !wait_for_confirmation {
+                row.set(value);
+            }
             self.login.command(&format!("preferences:set:{id}|{value}"));
         }
     }
@@ -297,6 +395,6 @@ impl Welcome {
     ) {
         let fraction = (f32::from(position.x - area.origin.x) / f32::from(area.size.width).max(1.))
             .clamp(0., 1.);
-        self.change_preference(id, (fraction * 100.).round() as u16);
+        self.change_preference(id, ((fraction * 99.).round() as u16) + 1);
     }
 }

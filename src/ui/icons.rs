@@ -140,6 +140,8 @@ impl Icons {
                 ("profile_call", mask!("kit_profile_call")),
                 ("profile_more", mask!("kit_profile_more")),
                 ("profile_close", mask!("kit_profile_close")),
+                ("notify_monitor", mask!("kit_notify_monitor")),
+                ("notify_check", mask!("kit_notify_check")),
                 ("profile_edit", mask!("kit_profile_edit")),
                 ("profile_delete", mask!("kit_profile_delete")),
                 ("profile_block", mask!("kit_profile_block")),

@@ -258,7 +258,123 @@ fn main() {
     )
     .unwrap();
     let selector_style = block(&selector_source, "defaultEmojiPan");
+    let dino = "assets/tdesktop/icons/app/settings/dino.svg";
+    println!("cargo:rerun-if-changed={dino}");
+    let tree = resvg::usvg::Tree::from_data(
+        &std::fs::read(dino).unwrap(),
+        &resvg::usvg::Options::default(),
+    )
+    .unwrap();
+    let mut pixels = resvg::tiny_skia::Pixmap::new(108, 108).unwrap();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(
+            108. / tree.size().width(),
+            108. / tree.size().height(),
+        ),
+        &mut pixels.as_mut(),
+    );
+    std::fs::write(output.join("notify_dino.png"), pixels.encode_png().unwrap()).unwrap();
+    let check_path = source.join("Telegram/SourceFiles/boxes/background_preview_box.style");
+    println!("cargo:rerun-if-changed={}", check_path.display());
+    let check_source = std::fs::read_to_string(check_path).unwrap();
+    let check = block(&check_source, "backgroundCheck");
+    let diameter = number(atom(&check, "diameter"));
+    let shift = number(atom(&check, "shift"));
+    let thickness = number(atom(&check, "thickness"));
+    let small = number(atom(&check, "small"));
+    let large = number(atom(&check, "large"));
+    let stroke = number(atom(&check, "stroke"));
+    let tip = atom(&check, "tip");
+    let tip = tip.trim_start_matches("point(").trim_end_matches(')');
+    let tip = tip
+        .split(',')
+        .map(|s| number(s.trim().to_owned()))
+        .collect::<Vec<_>>();
+    let frames = 14u32;
+    let edge = (diameter * 3.) as u32;
+    let mut atlas = RgbaImage::new(edge * frames, edge);
+    for index in 0..frames {
+        let progress = index as f32 / (frames - 1) as f32;
+        let center = diameter / 2.;
+        let svg = if progress <= 0.5 {
+            let t = progress * 2.;
+            let outer = center - t * shift;
+            let inner = (center - thickness) * (1. - t);
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{diameter}" height="{diameter}"><defs><mask id="m"><rect width="100%" height="100%" fill="white"/><circle cx="{center}" cy="{center}" r="{inner}" fill="black"/></mask></defs><circle cx="{center}" cy="{center}" r="{outer}" fill="white" mask="url(#m)"/></svg>"#
+            )
+        } else {
+            let t = (progress - 0.5) * 2.;
+            let outer = center - (1. - t) * shift;
+            let (x, y) = (tip[0], tip[1]);
+            let (left_x, left_y) = (x - small * t, y - small * t);
+            let (right_x, right_y) = (x + large * t, y - large * t);
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{diameter}" height="{diameter}"><defs><mask id="m"><rect width="100%" height="100%" fill="white"/><path d="M {left_x} {left_y} L {x} {y} L {right_x} {right_y}" fill="none" stroke="black" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"/></mask></defs><circle cx="{center}" cy="{center}" r="{outer}" fill="white" mask="url(#m)"/></svg>"#
+            )
+        };
+        let tree =
+            resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default()).unwrap();
+        let mut pixels = resvg::tiny_skia::Pixmap::new(edge, edge).unwrap();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(3., 3.),
+            &mut pixels.as_mut(),
+        );
+        let image = image::load_from_memory(&pixels.encode_png().unwrap())
+            .unwrap()
+            .into_rgba8();
+        image::imageops::replace(&mut atlas, &image, (index * edge) as i64, 0);
+    }
+    atlas.save(output.join("notify_service_check.png")).unwrap();
+    let notify_path =
+        source.join("Telegram/SourceFiles/settings/sections/settings_notifications.style");
+    println!("cargo:rerun-if-changed={}", notify_path.display());
+    let notify = std::fs::read_to_string(notify_path).unwrap();
+    let size = |name: &str| {
+        atom(&notify, name)
+            .trim_start_matches("size(")
+            .trim_end_matches(')')
+            .split(',')
+            .map(|s| number(s.trim().to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let screen_size = size("notificationsBoxScreenSize");
+    let sample_size = size("notificationSampleSize");
     let values = [
+        ("NOTIFY_SCREEN_WIDTH", screen_size[0]),
+        ("NOTIFY_SCREEN_HEIGHT", screen_size[1]),
+        (
+            "NOTIFY_SCREEN_TOP",
+            number(atom(&notify, "notificationsBoxScreenTop")),
+        ),
+        ("NOTIFY_SAMPLE_WIDTH", sample_size[0]),
+        ("NOTIFY_SAMPLE_HEIGHT", sample_size[1]),
+        (
+            "NOTIFY_SAMPLE_SKIP",
+            number(atom(&notify, "notificationsSampleSkip")),
+        ),
+        (
+            "NOTIFY_SAMPLE_TOP",
+            number(atom(&notify, "notificationsSampleTopSkip")),
+        ),
+        (
+            "NOTIFY_SAMPLE_BOTTOM",
+            number(atom(&notify, "notificationsSampleBottomSkip")),
+        ),
+        (
+            "NOTIFY_SAMPLE_GAP",
+            number(atom(&notify, "notificationsSampleMargin")),
+        ),
+        ("NOTIFY_CHECK_DIAMETER", diameter),
+        (
+            "NOTIFY_ACCOUNT_HEIGHT",
+            number(atom(
+                &block(&settings, "settingsNotificationType"),
+                "height",
+            )),
+        ),
         ("PACK_WIDTH", number(atom(&layers, "boxWideWidth"))),
         ("PACK_CELL", 64.),
         ("PACK_TITLE", number(atom(&layers, "boxTitleHeight"))),
@@ -873,6 +989,8 @@ fn main() {
         ("kit_media_music", 0x6c7883ff),
         ("kit_media_voice", 0x6c7883ff),
         ("kit_media_links", 0x6c7883ff),
+        ("kit_notify_check", 0xffffffff),
+        ("kit_notify_monitor", 0x708499ff),
         ("kit_media_gif", 0x6c7883ff),
         ("kit_gift_star", 0xffb222ff),
         ("kit_history_down", 0x6c7883ff),
@@ -1019,6 +1137,10 @@ fn main() {
             source.join("Telegram/Resources/icons/menu/news.svg")
         } else if name == "kit_wallet-24x24" {
             source.join("Telegram/Resources/icons/menu/wallet.svg")
+        } else if name == "kit_notify_check" {
+            source.join("Telegram/lib_ui/icons/default_checkbox_check.png")
+        } else if name == "kit_notify_monitor" {
+            source.join("Telegram/Resources/icons/monitor.png")
         } else if name == "kit_title_menu_dots" {
             source.join("Telegram/lib_ui/icons/title_menu_dots.png")
         } else if matches!(

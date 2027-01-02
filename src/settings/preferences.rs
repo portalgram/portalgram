@@ -3,6 +3,14 @@ use std::time::Instant;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Heading,
+    Meta,
+    Sample,
+    Check,
+    Position,
+    Count,
+    Select,
+    Account,
+    Radio,
     Toggle,
     Split,
     Slider,
@@ -27,13 +35,13 @@ impl Options {
         let accept = decode(header.next()?)?;
         let cancel = decode(header.next()?)?;
         let items = lines
-            .take(16)
+            .take(128)
             .map(|line| {
                 let (value, label) = line.split_once('\t')?;
                 Some((value.parse::<u16>().ok()?, decode(label)?))
             })
             .collect::<Option<Vec<_>>>()?;
-        if items.is_empty() || items.iter().any(|(value, _)| *value > 2) {
+        if items.is_empty() {
             return None;
         }
         Some(Self {
@@ -47,6 +55,9 @@ impl Options {
 
 pub struct Preference {
     pub options: Option<Options>,
+    pub avatar: Option<crate::ui::raster::Raster>,
+    pub avatar_key: String,
+    pub previous_value: u16,
     pub id: String,
     pub kind: Kind,
     pub title: String,
@@ -60,14 +71,29 @@ pub struct Preference {
 
 impl Preference {
     pub fn progress(&self) -> f32 {
-        let t = (self.changed.elapsed().as_secs_f32() / 0.18).min(1.);
-        self.previous + (self.value.min(1) as f32 - self.previous) * (1. - (1. - t).powi(3))
+        let duration = if self.kind == Kind::Check { 0.2 } else { 0.18 };
+        let t = (self.changed.elapsed().as_secs_f32() / duration).min(1.);
+        let phase = if self.kind == Kind::Check {
+            t
+        } else {
+            1. - (1. - t).powi(3)
+        };
+        self.previous + (self.value.min(1) as f32 - self.previous) * phase
     }
     pub fn set(&mut self, value: u16) {
+        self.previous_value = self.value;
         self.previous = self.progress();
         self.value = value;
         self.changed = Instant::now();
     }
+}
+
+pub fn requires_confirmation(rows: &[Preference], id: &str) -> bool {
+    matches!(id, "private" | "groups" | "channels")
+        && rows.iter().any(|row| {
+            row.id == format!("exceptions:{id}")
+                && row.title.parse::<usize>().is_ok_and(|count| count > 0)
+        })
 }
 
 pub fn decode(data: &str, old: &[Preference]) -> Option<Vec<Preference>> {
@@ -80,6 +106,14 @@ pub fn decode(data: &str, old: &[Preference]) -> Option<Vec<Preference>> {
             let id = fields.next()?.to_owned();
             let kind = match fields.next()? {
                 "heading" => Kind::Heading,
+                "meta" => Kind::Meta,
+                "sample" => Kind::Sample,
+                "check" => Kind::Check,
+                "position" => Kind::Position,
+                "count" => Kind::Count,
+                "select" => Kind::Select,
+                "account" => Kind::Account,
+                "radio" => Kind::Radio,
                 "toggle" => Kind::Toggle,
                 "split" => Kind::Split,
                 "slider" => Kind::Slider,
@@ -90,23 +124,42 @@ pub fn decode(data: &str, old: &[Preference]) -> Option<Vec<Preference>> {
                 String::from_utf8(crate::codec::unhex_limited(fields.next()?, 8192)?).ok()?;
             let icon = fields.next()?.to_owned();
             let value = fields.next()?.parse::<u16>().ok()?;
-            if (kind == Kind::Toggle || kind == Kind::Split) && value > 1
+            if matches!(
+                kind,
+                Kind::Toggle | Kind::Split | Kind::Check | Kind::Account | Kind::Radio
+            ) && value > 1
                 || kind == Kind::Slider && value > 100
                 || kind == Kind::Choice && value > 2
+                || kind == Kind::Position && value > 3
+                || kind == Kind::Count && !(1..=5).contains(&value)
             {
                 return None;
             }
             let details =
                 String::from_utf8(crate::codec::unhex_limited(fields.next()?, 8192)?).ok()?;
             let enabled = fields.next()? == "1";
-            let options = if kind == Kind::Choice {
+            let options = if matches!(kind, Kind::Choice | Kind::Select) {
                 Some(Options::decode(fields.next()?)?)
             } else {
                 None
             };
             let previous = old.iter().find(|row| row.id == id);
+            let avatar_key = if kind == Kind::Account {
+                fields.next().unwrap_or("").to_owned()
+            } else {
+                String::new()
+            };
+            let avatar = if let Some(previous) = previous.filter(|p| p.avatar_key == avatar_key) {
+                previous.avatar.clone()
+            } else {
+                crate::codec::unhex_limited(&avatar_key, 256 * 1024)
+                    .and_then(|b| crate::ui::raster::Raster::decode(&b))
+            };
             let mut row = Preference {
                 options,
+                avatar,
+                avatar_key,
+                previous_value: value,
                 id,
                 kind,
                 title,
@@ -118,9 +171,11 @@ pub fn decode(data: &str, old: &[Preference]) -> Option<Vec<Preference>> {
                 changed: Instant::now() - std::time::Duration::from_secs(1),
             };
             if let Some(old) = previous {
+                row.previous_value = old.previous_value;
                 row.previous = old.previous;
                 row.changed = old.changed;
                 if old.value != row.value {
+                    row.previous_value = old.value;
                     row.previous = old.progress();
                     row.changed = Instant::now();
                 }
@@ -136,6 +191,24 @@ mod tests {
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|value| format!("{value:02x}")).collect()
     }
+    #[test]
+    fn category_with_exceptions_waits_for_confirmation_without_optimistic_flip() {
+        let data = hex(
+            b"private\tsplit\t50726976617465\t\t1\t\t1\nexceptions:private\tmeta\t32\t\t0\t\t1",
+        );
+        let rows = decode(&data, &[]).unwrap();
+        assert!(requires_confirmation(&rows, "private"));
+        assert!(!requires_confirmation(&rows, "groups"));
+        assert!(!requires_confirmation(&rows, "desktop"));
+    }
+    #[test]
+    fn notification_count_corner_and_radio_ranges_are_checked() {
+        assert!(decode(&hex(b"corner\tposition\t\t\t4\t\t1"), &[]).is_none());
+        assert!(decode(&hex(b"notify_count\tcount\t\t\t0\t\t1"), &[]).is_none());
+        assert!(decode(&hex(b"monitor:1\tradio\t446973706c6179\t\t2\t\t1"), &[]).is_none());
+        assert!(decode(&hex(b"notify_count\tcount\t\t\t5\t\t1"), &[]).is_some());
+    }
+
     #[test]
     fn repeated_snapshot_preserves_toggle_animation_and_rejects_bad_values() {
         let data = hex(b"desktop\ttoggle\t53686f77\tinfo_notifications\t1\t\t1");

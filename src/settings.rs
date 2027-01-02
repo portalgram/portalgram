@@ -2,6 +2,7 @@ use crate::{Welcome, platform};
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb};
 use std::time::Instant;
 mod choice;
+mod notification_preview;
 mod notifications;
 pub mod preferences;
 
@@ -33,6 +34,10 @@ pub enum Page {
 }
 
 pub struct State {
+    pub notifications_scroll: gpui::ScrollHandle,
+    pub notification_accounts_expanded: bool,
+    notification_accounts_from: f32,
+    notification_accounts_changed: Instant,
     pub choice: Option<choice::Choice>,
     pub preference_thumb_hover: Option<String>,
     pub preference_drag: Option<String>,
@@ -72,6 +77,10 @@ impl State {
             crate::ui::theme_transition::Mode::Fade
         };
         Self {
+            notification_accounts_expanded: false,
+            notification_accounts_from: 0.,
+            notification_accounts_changed: Instant::now() - std::time::Duration::from_secs(1),
+            notifications_scroll: gpui::ScrollHandle::new(),
             choice: None,
             preference_thumb_hover: None,
             preference_drag: None,
@@ -108,6 +117,17 @@ impl State {
         }
     }
 
+    pub(super) fn notification_accounts_progress(&self) -> f32 {
+        let t = (self.notification_accounts_changed.elapsed().as_secs_f32() / 0.15).min(1.);
+        self.notification_accounts_from
+            + ((self.notification_accounts_expanded as u8 as f32) - self.notification_accounts_from)
+                * t
+    }
+    pub(super) fn toggle_notification_accounts(&mut self) {
+        self.notification_accounts_from = self.notification_accounts_progress();
+        self.notification_accounts_expanded = !self.notification_accounts_expanded;
+        self.notification_accounts_changed = Instant::now();
+    }
     pub fn restore_icon(&mut self, scale: f32) {
         if self.window_icons.is_none() || self.window_icon_scale != scale {
             self.window_icon_scale = scale;
@@ -885,6 +905,9 @@ impl Welcome {
                         })
                         .size_full()
                         .overflow_y_scroll()
+                        .when(page == Page::Notifications, |d| {
+                            d.track_scroll(&state.notifications_scroll)
+                        })
                         .child(self.settings_page(page, cx)),
                 )
         };

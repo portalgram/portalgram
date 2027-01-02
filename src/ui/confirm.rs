@@ -5,16 +5,37 @@ use std::time::Instant;
 pub struct Confirm {
     command: Option<String>,
     text: String,
+    title: String,
+    alternative: Option<(String, String)>,
     accept: String,
     cancel: String,
     shown: bool,
     changed: Instant,
 }
 
+fn rich_confirmation(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut plain = String::new();
+    let mut ranges = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("**") {
+        let Some(close) = rest[open + 2..].find("**") else {
+            break;
+        };
+        plain.push_str(&rest[..open]);
+        let start = plain.len();
+        plain.push_str(&rest[open + 2..open + 2 + close]);
+        ranges.push(start..plain.len());
+        rest = &rest[open + 2 + close + 2..];
+    }
+    plain.push_str(rest);
+    (plain, ranges)
+}
 impl Confirm {
     pub(crate) fn action(text: String, accept: String, cancel: String, command: String) -> Self {
         Self {
             command: Some(command),
+            title: String::new(),
+            alternative: None,
             text,
             accept,
             cancel,
@@ -25,11 +46,27 @@ impl Confirm {
     pub fn decode(data: &str) -> Option<Self> {
         let data = String::from_utf8(unhex(data)?).ok()?;
         let mut fields = data.split('\t');
+        let text = String::from_utf8(unhex(fields.next()?)?).ok()?;
+        let accept = String::from_utf8(unhex(fields.next()?)?).ok()?;
+        let cancel = String::from_utf8(unhex(fields.next()?)?).ok()?;
+        let title = String::from_utf8(unhex(fields.next().unwrap_or(""))?).ok()?;
+        let label = String::from_utf8(unhex(fields.next().unwrap_or(""))?).ok()?;
+        let command = String::from_utf8(unhex(fields.next().unwrap_or(""))?).ok()?;
+        let alternative = (!label.is_empty()
+            && matches!(
+                command.as_str(),
+                "preferences:open:private"
+                    | "preferences:open:groups"
+                    | "preferences:open:channels"
+            ))
+        .then_some((label, command));
         Some(Self {
             command: None,
-            text: String::from_utf8(unhex(fields.next()?)?).ok()?,
-            accept: String::from_utf8(unhex(fields.next()?)?).ok()?,
-            cancel: String::from_utf8(unhex(fields.next()?)?).ok()?,
+            text,
+            title,
+            alternative,
+            accept,
+            cancel,
             shown: true,
             changed: Instant::now(),
         })
@@ -140,13 +177,24 @@ impl Welcome {
                 div()
                     .w(px(320.))
                     .font_family("Open Sans")
-                    .pt(px(8.))
+                    .pt(px(if state.title.is_empty() { 8. } else { 0. }))
                     .rounded(px(8.))
                     .occlude()
                     .bg(rgb(self.color(0x17212d)))
                     .opacity(opacity)
                     .flex()
                     .flex_col()
+                    .when(!state.title.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .px(px(24.))
+                                .h(px(48.))
+                                .pt(px(13.))
+                                .text_size(px(16.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(state.title.clone()),
+                        )
+                    })
                     .child(
                         div()
                             .px(px(24.))
@@ -155,7 +203,24 @@ impl Welcome {
                             .text_size(px(14.))
                             .line_height(px(22.))
                             .text_color(rgb(self.color(0xf5f5fd)))
-                            .child(state.text.clone()),
+                            .child({
+                                let (text, ranges) = if state.alternative.is_some() {
+                                    rich_confirmation(&state.text)
+                                } else {
+                                    (state.text.clone(), Vec::new())
+                                };
+                                gpui::StyledText::new(text).with_highlights(ranges.into_iter().map(
+                                    |range| {
+                                        (
+                                            range,
+                                            gpui::HighlightStyle {
+                                                font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                                                ..Default::default()
+                                            },
+                                        )
+                                    },
+                                ))
+                            }),
                     )
                     .child(
                         div()
@@ -165,12 +230,24 @@ impl Welcome {
                             .pt(px(10.))
                             .pb(px(10.))
                             .gap(px(6.))
-                            .child(button("night-cancel", state.cancel.clone(), cx).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.cancel_confirmation();
-                                    cx.notify();
-                                }),
-                            ))
+                            .when_some(state.alternative.clone(), |d, (label, command)| {
+                                d.child(button("confirm-alternative", label, cx).on_click(
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.cancel_confirmation();
+                                        v.login.command(&command);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(div().flex_1())
+                            })
+                            .when(!state.cancel.is_empty(), |d| {
+                                d.child(button("night-cancel", state.cancel.clone(), cx).on_click(
+                                    cx.listener(|view, _, _, cx| {
+                                        view.cancel_confirmation();
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
                             .child(button("night-accept", state.accept.clone(), cx).on_click(
                                 cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
                                     view.accept_confirmation(event.position(), cx);
@@ -184,6 +261,40 @@ impl Welcome {
 
 #[cfg(test)]
 mod action_tests {
+    #[test]
+    fn rich_exception_text_keeps_unicode_ranges_and_unmatched_delimiters() {
+        let (plain, ranges) = super::rich_confirmation("Есть **21 чат** и **2 группы**.");
+        assert_eq!(plain, "Есть 21 чат и 2 группы.");
+        assert_eq!(&plain[ranges[0].clone()], "21 чат");
+        assert_eq!(&plain[ranges[1].clone()], "2 группы");
+        assert_eq!(
+            super::rich_confirmation("Text **incomplete").0,
+            "Text **incomplete"
+        );
+    }
+    #[test]
+    fn exception_inform_keeps_source_title_and_navigation_separate_from_accept() {
+        let hex = |text: &str| text.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+        let row = [
+            "Apply?",
+            "OK",
+            "",
+            "Exceptions",
+            "View exceptions",
+            "preferences:open:private",
+        ]
+        .map(hex)
+        .join("\t");
+        let state = super::Confirm::decode_action(&format!("42|{}", hex(&row))).unwrap();
+        assert_eq!(state.title, "Exceptions");
+        assert!(state.cancel.is_empty());
+        assert_eq!(
+            state.alternative.as_ref().unwrap().1,
+            "preferences:open:private"
+        );
+        assert_eq!(state.command.as_deref(), Some("context_confirm:42"));
+        assert_eq!(state.cancel_command().as_deref(), Some("context_cancel:42"));
+    }
     #[test]
     fn cancel_never_executes_a_pack_mutation() {
         let state = super::Confirm::action(
