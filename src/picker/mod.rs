@@ -1,6 +1,7 @@
 mod editor;
 mod layout;
 mod model;
+pub(crate) mod pack;
 mod view;
 use crate::{Welcome, emoji, login::Page, ui::metrics as st};
 use gpui::{Context, Div, Window, div, point, prelude::*, px};
@@ -14,6 +15,7 @@ struct Transition {
 }
 #[derive(Clone, Default)]
 pub struct State {
+    pack: bool,
     pub shown: bool,
     transition: Option<Transition>,
     changed: Option<Instant>,
@@ -44,6 +46,52 @@ pub struct State {
     players: RefCell<BTreeMap<(u64, u16, u16), gpui::Entity<crate::ui::player::PlayerView>>>,
 }
 impl State {
+    fn accept_asset(&mut self, data: &str) {
+        let f = data.split('|').collect::<Vec<_>>();
+        if f.len() != 4 || f[0].parse::<u64>().ok() != Some(self.epoch) {
+            return;
+        }
+        let Some(id) = f[1].parse::<u64>().ok() else {
+            return;
+        };
+        if !self.snapshot.as_ref().is_some_and(|s| {
+            s.sections
+                .iter()
+                .any(|set| set.items.iter().any(|item| item.id == id))
+        }) {
+            return;
+        }
+        let Some(kind) = f[2]
+            .chars()
+            .next()
+            .filter(|k| matches!(k, 'j' | 'p' | 'f' | 'v' | 'e'))
+        else {
+            return;
+        };
+        let limit = if kind == 'f' { 8192 } else { 16 * 1024 * 1024 };
+        let Some(bytes) = crate::codec::unhex_limited(f[3], limit) else {
+            return;
+        };
+        while self.assets.len() >= 48
+            || self.assets.values().map(|(_, b)| b.len()).sum::<usize>() + bytes.len()
+                > 32 * 1024 * 1024
+        {
+            let Some((&old, _)) = self.assets.first_key_value() else {
+                break;
+            };
+            self.assets.remove(&old);
+            self.animations.borrow_mut().retain(|(id, _), _| *id != old);
+            self.players.borrow_mut().retain(|(id, _, _), _| *id != old);
+        }
+        self.animations
+            .borrow_mut()
+            .retain(|(key, _), _| *key != id);
+        self.players
+            .borrow_mut()
+            .retain(|(key, _, _), _| *key != id);
+        self.asset_requests.borrow_mut().remove(&id);
+        self.assets.insert(id, (kind, Arc::from(bytes)));
+    }
     fn label(&self, key: &str, fallback: &str) -> String {
         self.snapshot
             .as_ref()
@@ -227,63 +275,7 @@ impl Welcome {
                     self.picker.snapshot = Some(snapshot);
                 }
             } else {
-                let f = data.split('|').collect::<Vec<_>>();
-                if f.len() != 4 || f[0].parse::<u64>().ok() != Some(self.picker.epoch) {
-                    continue;
-                }
-                let Some(id) = f[1].parse::<u64>().ok() else {
-                    continue;
-                };
-                if !self.picker.snapshot.as_ref().is_some_and(|s| {
-                    s.sections
-                        .iter()
-                        .any(|set| set.items.iter().any(|item| item.id == id))
-                }) {
-                    continue;
-                }
-                let Some(kind) = f[2]
-                    .chars()
-                    .next()
-                    .filter(|k| matches!(k, 'j' | 'p' | 'f' | 'v' | 'e'))
-                else {
-                    continue;
-                };
-                let limit = if kind == 'f' { 8192 } else { 16 * 1024 * 1024 };
-                let Some(bytes) = crate::codec::unhex_limited(f[3], limit) else {
-                    continue;
-                };
-                while self.picker.assets.len() >= 48
-                    || self
-                        .picker
-                        .assets
-                        .values()
-                        .map(|(_, b)| b.len())
-                        .sum::<usize>()
-                        + bytes.len()
-                        > 32 * 1024 * 1024
-                {
-                    let Some((&old, _)) = self.picker.assets.first_key_value() else {
-                        break;
-                    };
-                    self.picker.assets.remove(&old);
-                    self.picker
-                        .animations
-                        .borrow_mut()
-                        .retain(|(id, _), _| *id != old);
-                    self.picker
-                        .players
-                        .borrow_mut()
-                        .retain(|(id, _, _), _| *id != old);
-                }
-                self.picker
-                    .animations
-                    .borrow_mut()
-                    .retain(|(key, _), _| *key != id);
-                self.picker
-                    .players
-                    .borrow_mut()
-                    .retain(|(key, _, _), _| *key != id);
-                self.picker.assets.insert(id, (kind, Arc::from(bytes)));
+                self.picker.accept_asset(&data);
             }
         }
     }
@@ -344,6 +336,25 @@ impl Welcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_response_releases_only_the_matching_request() {
+        let rows = "S\t55\t5061636b\t0\nI\t1\t0\t64\t64\t0\t\n";
+        let snapshot = Snapshot::decode(&format!("7|1|0|{}", hex(rows))).unwrap();
+        let mut state = State {
+            epoch: 7,
+            snapshot: Some(snapshot),
+            ..Default::default()
+        };
+        state.asset_requests.borrow_mut().insert(1, Instant::now());
+        state.accept_asset("6|1|p|abcd");
+        assert!(state.asset_requests.borrow().contains_key(&1));
+        state.accept_asset("7|99|p|abcd");
+        assert!(state.assets.is_empty());
+        state.accept_asset("7|1|p|abcd");
+        assert!(!state.asset_requests.borrow().contains_key(&1));
+        assert_eq!(state.assets.len(), 1);
+    }
+
     #[test]
     fn reversing_panel_preserves_its_current_phase() {
         let mut state = State::default();

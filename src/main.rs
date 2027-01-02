@@ -32,6 +32,7 @@ use welcome::{Cover, Metrics, pg_content_top, pg_cover};
 
 struct Welcome {
     picker: picker::State,
+    sticker_pack: picker::pack::State,
     profile: profile::State,
     search: search::State,
     preferences_page: Option<&'static str>,
@@ -214,6 +215,7 @@ impl Welcome {
         login.resume();
         Self {
             picker: picker::State::default(),
+            sticker_pack: picker::pack::State::default(),
             profile: profile::State::default(),
             search: search::State::default(),
             preferences_page: None,
@@ -254,6 +256,7 @@ impl Render for Welcome {
         self.profile.tick();
         self.sync_search();
         self.sync_picker();
+        self.sync_sticker_pack();
         self.sync_inline_assets(cx);
         self.profile.sync(self.login.user_profile.as_ref());
         self.sync_profile_gifts();
@@ -438,6 +441,7 @@ impl Render for Welcome {
             .child(self.content(width, height, window, cx));
         let root = root.child(self.media_viewer(window, cx));
         let root = root.child(self.user_profile_layer(window, cx));
+        let root = root.child(self.sticker_pack_layer(window, cx));
         let root = root.child(self.confirmation(window, cx));
         let root = root.child(self.context_layer(window, cx));
         let root = root.child(self.form_layer(window, cx));
@@ -492,6 +496,17 @@ impl Welcome {
                     return;
                 }
                 if view.preference_choice_key(&event.keystroke.key) {
+                    cx.notify();
+                    return;
+                }
+                if view.sticker_pack.visible()
+                    && !view.login.warning.as_ref().is_some_and(|s| s.visible())
+                {
+                    if event.keystroke.key == "escape" {
+                        view.close_sticker_pack();
+                    } else if event.keystroke.key == "enter" {
+                        view.sticker_pack_action();
+                    }
                     cx.notify();
                     return;
                 }

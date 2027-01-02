@@ -13,6 +13,8 @@ pub struct ReplyPreview {
 pub struct Message {
     pub custom_emoji: Vec<crate::inline_assets::Span>,
     pub tgs: u64,
+    pub media_document: u64,
+    pub sticker: bool,
     pub tgs_size: (u32, u32),
     pub document: Option<portalgram::media::document::Document>,
     pub playback_epoch: u64,
@@ -46,6 +48,8 @@ pub fn decode(data: &str) -> Option<(u64, Vec<Message>)> {
             let mut message = Message {
                 custom_emoji: Vec::new(),
                 tgs: 0,
+                media_document: 0,
+                sticker: false,
                 tgs_size: (0, 0),
                 id: f.next()?.parse().ok()?,
                 out: f.next()? == "1",
@@ -154,6 +158,8 @@ pub fn decode(data: &str) -> Option<(u64, Vec<Message>)> {
                 f.next().and_then(|s| s.parse().ok()).unwrap_or(0),
                 f.next().and_then(|s| s.parse().ok()).unwrap_or(0),
             );
+            message.media_document = f.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            message.sticker = f.next() == Some("1");
             Some(message)
         })
         .collect::<Option<Vec<_>>>()?;
@@ -208,6 +214,13 @@ impl Welcome {
                     };
                     let mut body = div()
                         .id(("tgs-file", message.id as u64))
+                        .when(message.sticker, |d| {
+                            d.cursor_pointer().on_click(cx.listener(move |v, _, _, cx| {
+                                v.open_sticker_pack(id);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }))
+                        })
                         .relative()
                         .w(px(width))
                         .flex()
@@ -270,26 +283,28 @@ impl Welcome {
                             .mt(px(6.))
                             .mb(px(2.))
                             .when(message.out, |d| d.justify_end())
-                            .child(self.message_anchor(vec![message.id], body)),
+                            .child(self.message_anchor(
+                                vec![message.id],
+                                self.reveal_media(message, body, window),
+                            )),
                     );
                     continue;
                 }
             }
             if message.artwork {
-                messages =
-                    messages.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_shrink_0()
-                            .mt(px(6.))
-                            .mb(px(2.))
-                            .when(message.out, |row| row.justify_end())
-                            .child(self.message_anchor(
-                                vec![message.id],
-                                self.artwork(message, window, cx),
-                            )),
-                    );
+                messages = messages.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_shrink_0()
+                        .mt(px(6.))
+                        .mb(px(2.))
+                        .when(message.out, |row| row.justify_end())
+                        .child(self.message_anchor(vec![message.id], {
+                            let body = self.artwork(message, window, cx);
+                            self.reveal_media(message, body, window)
+                        })),
+                );
                 continue;
             }
             if let Some(document) = &message.document {
@@ -347,10 +362,10 @@ impl Welcome {
                         .mt(px(6.))
                         .mb(px(2.))
                         .when(message.out, |row| row.justify_end())
-                        .child(self.message_anchor(
-                            vec![message.id],
-                            self.media_message(message, media, window, cx),
-                        )),
+                        .child(self.message_anchor(vec![message.id], {
+                            let body = self.media_message(message, media, window, cx);
+                            self.reveal_media(message, body, window)
+                        })),
                 );
                 continue;
             }
@@ -918,6 +933,8 @@ mod inline_tests {
             "88".into(),
             "512".into(),
             "256".into(),
+            "9007199254740997".into(),
+            "1".into(),
         ];
         let (_, messages) = super::decode(&hex(&format!("42\n{}\n", fields.join("\t")))).unwrap();
         assert_eq!(messages[0].custom_emoji[0].document, 9007199254740993);

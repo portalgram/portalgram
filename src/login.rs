@@ -27,6 +27,9 @@ pub struct Reply {
 
 pub struct Login {
     pub inline_assets: Vec<String>,
+    pub media_reveals: Vec<crate::ui::sending::MediaReveal>,
+    pub pack_data: Vec<(bool, String)>,
+    pub pack_sent: Option<String>,
     pub picker_data: Vec<(bool, String)>,
     pub picker_sent: Option<String>,
     pub search_data: Option<String>,
@@ -121,6 +124,9 @@ impl Login {
         let selected = countries.iter().position(|c| c.iso == "US").unwrap_or(0);
         Self {
             inline_assets: Vec::new(),
+            media_reveals: Vec::new(),
+            pack_data: Vec::new(),
+            pack_sent: None,
             picker_data: Vec::new(),
             picker_sent: None,
             search_data: None,
@@ -361,6 +367,27 @@ impl Login {
                         self.inline_assets.push(data);
                     }
                 }
+                Event::StickerPack(data) => {
+                    if self.pack_data.len() < 64 {
+                        self.pack_data.push((false, data));
+                    }
+                }
+                Event::PackAsset(data) => {
+                    if self.pack_data.len() < 64 {
+                        self.pack_data.push((true, data));
+                    }
+                }
+                Event::MediaSent(data) => {
+                    if let Some(reveal) =
+                        crate::ui::sending::MediaReveal::decode(&data, &self.messages)
+                    {
+                        self.media_reveals.retain(|r| !r.expired());
+                        if self.media_reveals.len() < 16 {
+                            self.media_reveals.push(reveal);
+                        }
+                    }
+                }
+                Event::PackSent(data) => self.pack_sent = Some(data),
                 Event::PickerSent(data) => self.picker_sent = Some(data),
                 Event::Picker(data) => {
                     if self.picker_data.len() < 64 {

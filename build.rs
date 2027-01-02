@@ -259,6 +259,14 @@ fn main() {
     .unwrap();
     let selector_style = block(&selector_source, "defaultEmojiPan");
     let values = [
+        ("PACK_WIDTH", number(atom(&layers, "boxWideWidth"))),
+        ("PACK_CELL", 64.),
+        ("PACK_TITLE", number(atom(&layers, "boxTitleHeight"))),
+        ("PACK_FOOTER", 66.),
+        (
+            "PACK_MAX_HEIGHT",
+            number(atom(&selector_source, "stickersMaxHeight")),
+        ),
         (
             "STICKER_MAX",
             (number(atom(&chat, "maxStickerSize")) * 0.85).round(),

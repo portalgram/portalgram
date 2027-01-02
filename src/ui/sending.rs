@@ -177,6 +177,7 @@ impl Welcome {
     }
 
     pub fn synchronize_sending(&mut self) {
+        self.login.media_reveals.retain(|r| !r.expired());
         for update in std::mem::take(&mut self.login.send_updates) {
             match update {
                 SendUpdate::Accepted {
@@ -477,5 +478,113 @@ impl Welcome {
                 && flight.matches(message.id)
                 && !flight.finished()
         })
+    }
+}
+
+pub(crate) struct MediaReveal {
+    peer: u64,
+    document: u64,
+    id: i64,
+    before: std::collections::BTreeSet<i64>,
+    requested: Instant,
+    started: Cell<Option<Instant>>,
+    height: Rc<Cell<f32>>,
+}
+impl MediaReveal {
+    pub(crate) fn decode(data: &str, messages: &[Message]) -> Option<Self> {
+        let fields = data.split('|').collect::<Vec<_>>();
+        if fields.len() != 3 {
+            return None;
+        }
+        let peer = fields[0].parse().ok()?;
+        let id = fields[1].parse().ok()?;
+        let document = fields[2].parse::<u64>().ok()?;
+        if document == 0 {
+            return None;
+        }
+        Some(Self {
+            peer,
+            document,
+            id,
+            before: messages.iter().map(|m| m.id).collect(),
+            requested: Instant::now(),
+            started: Cell::new(None),
+            height: Rc::new(Cell::new(0.)),
+        })
+    }
+    pub(crate) fn expired(&self) -> bool {
+        self.started
+            .get()
+            .is_some_and(|t| t.elapsed().as_secs_f32() >= 0.15)
+            || self.requested.elapsed().as_secs_f32() > 3.
+    }
+}
+pub(crate) fn media_reveal_progress(elapsed: f32) -> f32 {
+    let t = (elapsed / 0.15).clamp(0., 1.);
+    1. - (1. - t).powi(5)
+}
+impl Welcome {
+    pub(crate) fn reveal_media(
+        &self,
+        message: &Message,
+        body: impl IntoElement,
+        window: &mut Window,
+    ) -> Div {
+        let reveal = self.login.media_reveals.iter().rev().find(|r| {
+            Some(r.peer) == self.login.selected_chat
+                && r.document == message.media_document
+                && message.out
+                && (message.id == r.id || !r.before.contains(&message.id))
+                && !r.expired()
+        });
+        let Some(reveal) = reveal else {
+            return div().flex_shrink_0().child(body);
+        };
+        let height = reveal.height.clone();
+        let elapsed = reveal
+            .started
+            .get()
+            .map(|t| t.elapsed().as_secs_f32())
+            .unwrap_or(0.);
+        let progress = media_reveal_progress(elapsed);
+        let scroll = self.history_scroll.clone();
+        let follow = !self.navigating_history();
+        window.on_next_frame(move |w, _| {
+            if follow {
+                scroll.scroll_to_bottom();
+            }
+            w.refresh();
+        });
+
+        if reveal.height.get() > 0. && reveal.started.get().is_none() {
+            reveal.started.set(Some(Instant::now()));
+        }
+        div()
+            .relative()
+            .flex_shrink_0()
+            .h(px((height.get() * progress).max(0.)))
+            .overflow_hidden()
+            .child(
+                div().relative().flex_shrink_0().child(body).child(
+                    gpui::canvas(
+                        move |bounds, _, _| {
+                            height.set(f32::from(bounds.size.height));
+                        },
+                        |_, _, _, _| (),
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+            )
+    }
+}
+#[cfg(test)]
+mod media_tests {
+    #[test]
+    fn media_reveal_matches_source_quintic_duration() {
+        assert_eq!(super::media_reveal_progress(0.), 0.);
+        assert!((super::media_reveal_progress(0.075) - 0.96875).abs() < 0.00001);
+        assert_eq!(super::media_reveal_progress(0.15), 1.);
+        assert!(super::MediaReveal::decode("1|2|0", &[]).is_none());
     }
 }

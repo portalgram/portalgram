@@ -116,3 +116,8 @@ $inlineTarget=Join-Path $root 'portal_inline_assets.h'
 $inlineChanged=!(Test-Path $inlineTarget) -or ((Get-FileHash "$PSScriptRoot/inline_assets.h").Hash -ne (Get-FileHash $inlineTarget -ErrorAction SilentlyContinue).Hash)
 Copy-Item "$PSScriptRoot/inline_assets.h" $inlineTarget -Force
 if($inlineChanged){(Get-Item (Join-Path $root 'mainwidget.cpp')).LastWriteTime=Get-Date}
+
+$packTarget=Join-Path $root 'portal_sticker_pack.h'
+$packChanged=!(Test-Path $packTarget) -or ((Get-FileHash "$PSScriptRoot/sticker_pack.h").Hash -ne (Get-FileHash $packTarget -ErrorAction SilentlyContinue).Hash)
+Copy-Item "$PSScriptRoot/sticker_pack.h" $packTarget -Force
+if($packChanged){(Get-Item (Join-Path $root 'mainwidget.cpp')).LastWriteTime=Get-Date}

@@ -116,6 +116,7 @@
 #include "portal_artwork.h"
 
 #include "portal_inline_assets.h"
+#include "portal_sticker_pack.h"
 namespace PortalBridge {
 inline bool hasArtwork(not_null<HistoryItem*> item) {
     const auto media=item->media();
@@ -219,6 +220,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
     const auto search=std::make_shared<Search>(widget,controller,dialogs);
     const auto picker=std::make_shared<Picker>(controller);
     const auto inlineAssets=std::make_shared<InlineAssets>(controller);
+    const auto stickerPack=std::make_shared<StickerPack>(controller,[=](DocumentData *document,PeerData *peer,qint64 reply){return picker->sendPack(document,peer,reply);});
     const auto userProfile=std::make_shared<UserProfile>(widget,controller);
     const auto forms=std::make_shared<FormAdapter>();
     const auto artwork=std::make_shared<ArtworkAdapter>(controller);
@@ -247,6 +249,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
     listen(widget, "PG:SESSION", [=](const QByteArray &line) {
         if(search->handle(line)) return;
         if(picker->handle(line,*selected)) return;
+        if(stickerPack->handle(line,*selected)) return;
         if(inlineAssets->handle(line,*selected)) return;
         if(userProfile->handle(line,*selected)) return;
         if(line=="portal") { widget->window()->setWindowOpacity(0.0);publish("PG:ACTION_OK");return; }
@@ -1068,7 +1071,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
                     const auto epoch=playbackEpochs->find(item->fullId());
                     messages+='\t'+QByteArray::number(epoch==playbackEpochs->end() ? 0 : epoch->second);
                     const auto inlineData=inlineAssets->allow(item);
-                    messages+='\t'+inlineData.first.toHex()+'\t'+QByteArray::number(inlineData.second)+'\t'+QByteArray::number(document?document->dimensions.width():0)+'\t'+QByteArray::number(document?document->dimensions.height():0);
+                    messages+='\t'+inlineData.first.toHex()+'\t'+QByteArray::number(inlineData.second)+'\t'+QByteArray::number(document?document->dimensions.width():0)+'\t'+QByteArray::number(document?document->dimensions.height():0)+'\t'+QByteArray::number(document?uint64(document->id):0)+'\t'+QByteArray::number(document&&document->sticker()?1:0);
                     messages += '\n';
             }
             if (messages != *previousHistory) {
@@ -1168,6 +1171,7 @@ inline void session(QWidget *widget, Window::SessionController *controller, Dial
         }
         preferences->flush();
         picker->flush();
+        stickerPack->flush();
         inlineAssets->flush();
         search->ready(*dialogsReady);
         search->flush([=](PeerData *peer) {return avatar(peer,46);});

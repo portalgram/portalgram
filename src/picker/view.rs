@@ -710,7 +710,13 @@ impl Welcome {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(section.title.clone()),
+                            .child(section.title.clone())
+                            .id(("selector-pack-title", id))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.open_sticker_set(id);
+                                cx.notify();
+                            })),
                     );
                 let header = if !section.installed {
                     header.child(
@@ -839,7 +845,7 @@ impl Welcome {
                 },
             ))
     }
-    fn picker_asset_view(
+    pub(super) fn picker_asset_view(
         &self,
         item: &model::Item,
         width: f32,
@@ -916,6 +922,11 @@ impl Welcome {
         let sender = self.login.native.as_ref().map(|b| b.artwork_requests());
         let pending = state.asset_requests.clone();
         let epoch = state.epoch;
+        let prefix = if state.pack {
+            "pack_asset"
+        } else {
+            "picker_asset"
+        };
         let placeholder = emoji::catalog()
             .find(&item.emoji)
             .map(|(id, _)| emoji::element(id, 24.));
@@ -934,11 +945,13 @@ impl Welcome {
                 gpui::canvas(
                     move |_, _, _| {
                         let mut requests = pending.borrow_mut();
-                        if requests
-                            .get(&id)
-                            .is_none_or(|t| t.elapsed().as_secs_f32() > 3.)
+                        requests.retain(|_, time| time.elapsed().as_secs_f32() < 3.);
+                        if requests.len() < 12
+                            && requests
+                                .get(&id)
+                                .is_none_or(|t| t.elapsed().as_secs_f32() > 3.)
                             && sender.as_ref().is_some_and(|s| {
-                                s.try_send(format!("picker_asset:{epoch}|{id}\n").into_bytes())
+                                s.try_send(format!("{prefix}:{epoch}|{id}\n").into_bytes())
                                     .is_ok()
                             })
                         {

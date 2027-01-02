@@ -12,6 +12,16 @@ pub struct Confirm {
 }
 
 impl Confirm {
+    pub(crate) fn action(text: String, accept: String, cancel: String, command: String) -> Self {
+        Self {
+            command: Some(command),
+            text,
+            accept,
+            cancel,
+            shown: true,
+            changed: Instant::now(),
+        }
+    }
     pub fn decode(data: &str) -> Option<Self> {
         let data = String::from_utf8(unhex(data)?).ok()?;
         let mut fields = data.split('\t');
@@ -30,6 +40,12 @@ impl Confirm {
         let mut state = Self::decode(data)?;
         state.command = Some(format!("context_confirm:{token}"));
         Some(state)
+    }
+    fn cancel_command(&self) -> Option<String> {
+        self.command
+            .as_ref()
+            .filter(|command| command.starts_with("context_confirm:"))
+            .map(|command| command.replace("context_confirm:", "context_cancel:"))
     }
     pub fn close(&mut self) {
         self.shown = false;
@@ -63,10 +79,7 @@ impl Welcome {
 
     pub fn cancel_confirmation(&mut self) {
         if let Some(state) = self.login.warning.as_mut() {
-            let command = state
-                .command
-                .as_ref()
-                .map(|command| command.replace("context_confirm:", "context_cancel:"));
+            let command = state.cancel_command();
             state.close();
             if let Some(command) = command {
                 self.login.command(&command);
@@ -166,5 +179,26 @@ impl Welcome {
                             )),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    #[test]
+    fn cancel_never_executes_a_pack_mutation() {
+        let state = super::Confirm::action(
+            "Remove?".into(),
+            "Remove".into(),
+            "Cancel".into(),
+            "pack_action:7|remove".into(),
+        );
+        assert_eq!(state.cancel_command(), None);
+        let state = super::Confirm::action(
+            "Delete?".into(),
+            "Delete".into(),
+            "Cancel".into(),
+            "context_confirm:42".into(),
+        );
+        assert_eq!(state.cancel_command().as_deref(), Some("context_cancel:42"));
     }
 }

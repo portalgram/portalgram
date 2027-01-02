@@ -31,6 +31,11 @@ public:
         Core::App().emojiKeywords().refreshed() | rpl::on_next([=]{_dirty=true;},_life);
     }
     ~Picker(){cancel();}
+    bool sendPack(DocumentData *document,PeerData *peer,qint64 reply) {
+        if(!document||!peer)return false;auto message=Api::MessageToSend(Api::SendAction(_controller->session().data().history(peer)));
+        if(reply){const auto item=_controller->session().data().message(FullMsgId(peer->id,MsgId(reply)));if(!item||!item->isRegular())return false;message.action.replyTo.messageId=item->fullId();message.action.replyTo.topicRootId=item->topicRootId();}
+        return sendDocument(document,std::move(message),nullptr);
+    }
     bool handle(const QByteArray &line,PeerData *selected) {
         if(line=="picker_close"){cancel();_active=false;_assets.clear();_allowed.clear();return true;}
         if(line.startsWith("picker_recent:")||line.startsWith("picker_variant:")) {
@@ -128,6 +133,8 @@ private:
         message.action.generateLocal=true;
         if(result&&_bot){_controller->session().api().sendInlineResult(_bot,result.get(),message.action,std::nullopt);_controller->session().recentInlineBots().bump(_bot);}
         else Api::SendExistingDocument(std::move(message),document);
+        const auto pending=history->latestSendingMessage();
+        publish("PG:MEDIA_SENT:"+QByteArray::number(SerializePeerId(peer->id))+'|'+QByteArray::number(pending?pending->id.bare:0)+'|'+QByteArray::number(uint64(document->id)));
         return true;
     }
     void cancel(){_timer.cancel();for(auto request:{&_request,&_setsRequest,&_stickersRequest,&_resolveRequest})if(*request)_api.request(base::take(*request)).cancel();}

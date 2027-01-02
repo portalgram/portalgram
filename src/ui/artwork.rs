@@ -169,7 +169,14 @@ impl Welcome {
                     .child(self.message_info(message, true, window)),
             );
         }
-        body.on_mouse_down(
+        body.when(message.sticker, |d| {
+            d.cursor_pointer().on_click(cx.listener(move |v, _, _, cx| {
+                v.open_sticker_pack(id);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+        })
+        .on_mouse_down(
             gpui::MouseButton::Right,
             cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
                 view.open_message_context(id, event.position);
